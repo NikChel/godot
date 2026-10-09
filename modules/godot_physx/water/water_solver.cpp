@@ -1328,6 +1328,9 @@ void WaterSolver::update_seabed(const PackedFloat32Array &p_cell_depth) {
 }
 
 void WaterSolver::configure(const Settings &p_settings) {
+	if (gpu.is_null()) {
+		return;
+	}
 	flush_ticks(); // the old surface takes the ticks it already had (the ocean clock survives a rebuild)
 	_clear_queue();
 	ripple_resting = false;
