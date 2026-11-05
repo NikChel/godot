@@ -865,9 +865,10 @@ public:
 	const HashSet<RID> *exclude_bodies = nullptr;
 	const HashSet<ObjectID> *exclude_objects = nullptr;
 	uint32_t self_mask = 0;
+	const PxShape *skip_shape = nullptr; // NikChel: test_body_motion's sweep past a shape it started in
 
 	virtual PxQueryHitType::Enum preFilter(const PxFilterData &, const PxShape *p_shape, const PxRigidActor *p_actor, PxHitFlags &) override {
-		if (p_actor == self_actor) {
+		if (p_actor == self_actor || (skip_shape && p_shape == skip_shape)) {
 			return PxQueryHitType::eNONE;
 		}
 		if (GodotPhysXArea3D::is_area_actor(p_actor)) {
@@ -988,6 +989,11 @@ bool separation_ray_push(const SeparationRay &p_ray, const PxRaycastHit &p_hit, 
 // adjacency data or no neighbour (mesh border) -- convex, keep PhysX's normal.
 constexpr PxReal INTERNAL_EDGE_EPS = 0.002f;
 constexpr PxReal INTERNAL_EDGE_COS = 0.985f; // ~10 degrees
+
+// NikChel: a motion test's shape that starts in a floor-like surface and moves into it -- more than this cos of
+// the angle between the motion and the push-out (snapping down onto it, landing, walking into a ramp steeper than
+// 30 degrees) -- is stopped there. Shallower, it walks on.
+constexpr PxReal INTO_SURFACE_COS = 0.5f;
 
 bool trimesh_internal_hit(const PxTriangleMeshGeometry &p_geom, const PxTransform &p_pose, PxU32 p_face, const PxVec3 &p_point, PxVec3 &r_face_n) {
 	const bool has_adj = p_geom.triangleMesh && (p_geom.triangleMesh->getTriangleMeshFlags() & PxTriangleMeshFlag::eADJACENCY_INFO);
@@ -1300,11 +1306,16 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 				const GodotPhysXShape3D::ScaledGeometry sg = sr->shape->scaled_geometry(motion_scale * sr->xform.basis.get_scale());
 				const PxTransform pose = sweep_from * to_px(sr->xform) * sg.local_pose;
 
-				PxSweepBuffer hit;
-				if (px_scene->sweep(sg.geom.any(), pose, unit_dir, (PxReal)motion_len, hit,
-							PxHitFlag::ePOSITION | PxHitFlag::eNORMAL | PxHitFlag::eMTD,
-							fd, &filter, nullptr, 0.0f) &&
-						hit.hasBlock) {
+				// NikChel: a second attempt sweeps past the shape the first one started in (see below).
+				filter.skip_shape = nullptr;
+				for (int attempt = 0; attempt < 2; attempt++) {
+					PxSweepBuffer hit;
+					if (!px_scene->sweep(sg.geom.any(), pose, unit_dir, (PxReal)motion_len, hit,
+								PxHitFlag::ePOSITION | PxHitFlag::eNORMAL | PxHitFlag::eMTD,
+								fd, &filter, nullptr, 0.0f) ||
+							!hit.hasBlock) {
+						break;
+					}
 					// Internal-edge fix: sweeping over a triangle-mesh surface catches
 					// on the shared edges between facets and PhysX hands back the edge
 					// normal (often axis-aligned, looks like a wall). A capsule or
@@ -1341,7 +1352,13 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 							const RoundContact contact = round_mesh_contact(sg.geom.any(), pose, a, a + ab, radius, hit.block.shape,
 									hit.block.actor->getGlobalPose() * hit.block.shape->getLocalPose(), normal, depth, point);
 							if (contact == ROUND_CONTACT_NONE) {
-								continue;
+								// NikChel: not a contact, so it doesn't stop the travel either -- on the
+								// re-sweep, sweep once more past that shape (as for any such overlap below).
+								if (pass == 1 && attempt == 0) {
+									filter.skip_shape = hit.block.shape;
+									continue;
+								}
+								break;
 							}
 							if (contact == ROUND_CONTACT_FOUND) {
 								hit.block.normal = normal;
@@ -1382,7 +1399,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 					if (hit.block.distance <= 0.0f) {
 						const PxF32 pen = -hit.block.distance;
 						if (skip_one_sided_overlap(hit.block.actor, hit.block.shape, -1.0f, hit.block.normal, motion_dir, sg.geom.any(), pose)) {
-							continue;
+							break;
 						}
 						mtd_recover += hit.block.normal * (pen + margin);
 						const bool round = mover_type == PxGeometryType::eCAPSULE || mover_type == PxGeometryType::eSPHERE;
@@ -1396,7 +1413,7 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						if (pass == 0 && round && (hit.block.shape->getGeometry().getType() == PxGeometryType::eTRIANGLEMESH || hit.block.shape->getGeometry().getType() == PxGeometryType::eHEIGHTFIELD)) {
 							resweep = true;
 							if (push_back > 0.02f) {
-								continue;
+								break;
 							}
 						}
 						// NikChel: any other initial overlap is swept again too. A sweep stops at
@@ -1418,25 +1435,45 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						// edge, not up a tall step's. Otherwise the body would sink
 						// into the step a little each frame and be pushed out over
 						// its top.
-						const bool pressed = round && (push_back > 0.02f || (hit.block.normal.y <= 0.3f && hit.block.normal.dot(-unit_dir) >= 0.001f));
+						const PxReal into = hit.block.normal.dot(-unit_dir);
+						const bool pressed = round && (push_back > 0.02f || (hit.block.normal.y <= 0.3f && into >= 0.001f));
 						// A floor it's moving straight away from isn't one: a jump leaves it, however deep it started.
 						const bool leaving = hit.block.normal.dot(unit_dir) > 0.001f;
-						if (!pressed && !leaving && hit.block.normal.y > 0.3f && (!has_hit || safe_fraction > (real_t)0.0)) {
+						bool stopped = false;
+						if (hit.block.normal.y > 0.3f && into > INTO_SURFACE_COS) {
+							// NikChel: moving into a floor-like surface it already overlaps (snapping
+							// down onto it, landing) stops the travel there. Reported with the full
+							// travel, the floor snap dropped a character pressed into the floor (by a
+							// sloped ceiling over it) the whole snap length below the floor.
+							safe_fraction = 0.0;
+							best_hit = hit.block;
+							has_hit = true;
+							stopped = true;
+						} else if (!pressed && !leaving && hit.block.normal.y > 0.3f && (!has_hit || safe_fraction > (real_t)0.0)) {
 							best_hit = hit.block;
 							has_hit = true;
 						} else if (pressed) {
 							safe_fraction = 0.0;
 							best_hit = hit.block;
 							has_hit = true;
+							stopped = true;
 						}
-						continue;
+						// NikChel: an overlap that doesn't stop the travel hides whatever lies further
+						// along it (a sweep reports only its initial overlap). On the re-sweep, sweep once
+						// more past that shape: a wall ahead of a character standing in a mesh floor went
+						// through by a whole step; the floor under one pressed down by a sloped ceiling.
+						if (pass == 1 && attempt == 0 && !stopped) {
+							filter.skip_shape = hit.block.shape;
+							continue;
+						}
+						break;
 					}
 					// Ignore contacts that don't actually oppose the motion: a hit
 					// whose normal faces along (rather than against) the sweep is a
 					// grazing/edge contact from sliding on a surface.
 					const PxReal approach = hit.block.normal.dot(-unit_dir);
 					if (approach < 0.001f) {
-						continue;
+						break;
 					}
 					// Stop the margin short of the surface, as Godot Physics and Jolt leave it. A character
 					// resting in true contact rubs what it stands on through the kinematic capsule's friction,
@@ -1449,7 +1486,9 @@ bool GodotPhysXSpace3D::test_body_motion(GodotPhysXBody3D *p_body, const Physics
 						best_hit = hit.block;
 						has_hit = true;
 					}
+					break;
 				}
+				filter.skip_shape = nullptr;
 			}
 		}
 		if (!has_hit && resting) {
