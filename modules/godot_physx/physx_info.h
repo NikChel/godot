@@ -38,7 +38,8 @@
 class PhysicalBone3D;
 
 // Script-side access to the PhysX backend itself (not tied to any node): PhysX.is_gpu_available(),
-// PhysX.get_gpu_device_name(), a space's step stats, and the joint drives Godot's API has no room for (active ragdolls).
+// PhysX.get_gpu_device_name(), a space's step stats, and the joint drives Godot's API has no room for (active ragdolls);
+// and PhysX-only body settings the PhysicsServer3D API has no place for (contact force limit).
 class PhysX : public Object {
 	GDCLASS(PhysX, Object);
 
@@ -62,4 +63,7 @@ public:
 	static void joint_set_drive_target_from_poses(const RID &p_joint, const Transform3D &p_pose_a, const Transform3D &p_pose_b, real_t p_delta);
 	static Transform3D joint_get_drive_target(const RID &p_joint);
 	static RID physical_bone_get_joint(PhysicalBone3D *p_bone);
+
+	static void body_set_contact_force_limit(RID p_body, real_t p_newtons);
+	static real_t body_get_contact_force_limit(RID p_body);
 };
