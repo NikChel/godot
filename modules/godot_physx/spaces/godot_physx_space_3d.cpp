@@ -466,6 +466,13 @@ void GodotPhysXSpace3D::step(real_t p_step) {
 	GodotProfileZoneGrouped(_px_step, "PhysX: fetchResults");
 	const uint64_t t_fetch = os->get_ticks_usec();
 	px_scene->fetchResults(true); // fills body contact buffers via g_contact_callback
+	// Re-found area pairs of re-filtered bodies came in onTrigger above; the rest leave now, before call_queries().
+	if (stale_area_pairs) {
+		stale_area_pairs = false;
+		for (GodotPhysXArea3D *area : areas) {
+			area->flush_stale_pairs();
+		}
+	}
 
 	GodotProfileZoneGrouped(_px_step, "PhysX: sync back");
 	const uint64_t t_sync = os->get_ticks_usec();
@@ -548,6 +555,13 @@ void GodotPhysXSpace3D::body_actor_gone(GodotPhysXBody3D *p_body) {
 	for (GodotPhysXArea3D *area : areas) {
 		area->body_actor_gone(p_body);
 	}
+}
+
+void GodotPhysXSpace3D::body_refiltered(GodotPhysXBody3D *p_body) {
+	for (GodotPhysXArea3D *area : areas) {
+		area->body_refiltered(p_body);
+	}
+	stale_area_pairs = true;
 }
 
 void GodotPhysXSpace3D::body_shape_gone(GodotPhysXBody3D *p_body, int p_shape) {
