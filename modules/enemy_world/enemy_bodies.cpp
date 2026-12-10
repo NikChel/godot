@@ -1480,7 +1480,7 @@ void EnemyBodies::_move_near(Body &r_b, CharacterBody3D *p_body, const Vector3 &
 	p_body->move_and_slide();
 	real_t rise = 0.0f;
 	if (grounded || r_b.on_step) {
-		rise = _try_step(p_body, (want_h + backoff_h) * p_dt, up, p_body->get_collision_mask() & ~ITEM_LAYER);
+		rise = _try_step(p_body, (want_h + backoff_h) * p_dt, up, p_body->get_collision_mask() & ~ITEM_LAYER, r_b.on_step);
 	}
 	r_b.on_step = rise > 0.0f;
 	_lag(r_b, rise, p_dt);
@@ -1534,13 +1534,16 @@ real_t EnemyBodies::_damp(real_t p_curr, real_t p_target, real_t p_halflife, rea
 
 // --- Шаг на ступень (StepUp; правила — _game/core/move/step_up.gd) ---
 
-real_t EnemyBodies::_try_step(CharacterBody3D *p_body, const Vector3 &p_motion_h, const Vector3 &p_up, uint32_t p_mask) {
+// p_stepped — шаг принят прошлым тиком. Шаг ставит тело над кромкой с зазором проверки движения, ход тика (скорость
+// погашена стеной) до кромки может не достать: тик после шага без касаний продолжает подъём без условия стены.
+real_t EnemyBodies::_try_step(CharacterBody3D *p_body, const Vector3 &p_motion_h, const Vector3 &p_up, uint32_t p_mask, bool p_stepped) {
 	const real_t want_len = p_motion_h.length();
-	if (want_len < 0.0001f || !p_body->is_on_wall()) {
+	if (want_len < 0.0001f) {
 		return 0.0f;
 	}
 	const Vector3 dir = p_motion_h / want_len;
-	if (!_wall_in_mask(p_body, dir, p_up, p_mask)) {
+	const bool touchless = p_stepped && p_body->get_slide_collision_count() == 0;
+	if (!touchless && (!p_body->is_on_wall() || !_wall_in_mask(p_body, dir, p_up, p_mask))) {
 		return 0.0f; // Нет стены поперёк хода или упёрлись в предмет
 	}
 	const real_t rest = want_len - p_body->get_position_delta().dot(dir);
