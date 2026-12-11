@@ -4,6 +4,7 @@
 #include "enemy_arms.h"
 #include "enemy_flight_fields.h"
 #include "enemy_gravity_zones.h"
+#include "enemy_hit_ride.h"
 #include "enemy_links.h"
 #include "enemy_rig.h"
 #include "enemy_tumbler.h"
@@ -373,6 +374,7 @@ private:
 		EnemyAnim anim;
 		EnemyArms arms;
 		EnemyWake wake;
+		EnemyHitRide hit_ride; // Хит-тела с шагом системы пространства (_ride_hits)
 		Vector3 lean_from; // Поза тика в системе пространства (вход наклона: ход за тик) …
 		int lean_space = -1; // … и её пространство (−1 — нет: тик без хода)
 		// Приоритет игроков
@@ -460,6 +462,10 @@ private:
 
 	bool _valid(int p_h) const;
 	void _space_xforms();
+	// Конец тика (отложенный вызов из tick — после всех узлов): хит-тела тел подвижных пространств — с шагом системы
+	// (ReferenceFrame.ride: шаг этого тика сразу и снова на commit позже — AGENTS §2.5; EnemyHitRide)
+	void _ride_hits();
+	void _carry_hits(const Transform3D &p_step, int p_space);
 	EnemyWorld *_crowd(const Body &p_b) const;
 	bool _nav_ok(const Body &p_b) const;
 	void _set_space(int p_h, Body &r_b, int p_space, CharacterBody3D *p_body);

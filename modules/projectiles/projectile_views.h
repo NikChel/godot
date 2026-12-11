@@ -18,6 +18,8 @@
 // от позы снаряда на trail с раньше (не раньше вылета) до показанной, концы — на радиус за ними; вспышка — без
 // трассы. Буфер — одним вызовом на тип. Пишет только
 // MultiMesh и поля кадра роя (shown, flashed); состояние тика не меняет (AGENTS §2.2).
+// Снаряд подвижного пространства (рой: закон полёта в осях системы) — в позе кадра системы (render_xform(alpha)):
+// голова, трасса и вспышка едут с ней.
 class ProjectileViews : public RefCounted {
 	GDCLASS(ProjectileViews, RefCounted);
 
@@ -38,6 +40,7 @@ private:
 	};
 	struct Flash {
 		int type = 0;
+		int space = 0; // Пространство роя: at — в его осях
 		Vector3 at;
 		double left = 0.0;
 	};
@@ -47,6 +50,7 @@ private:
 	LocalVector<Flash> flashes;
 	ViewLag view_lag; // Входы задержки показа чужих (set_lag_inputs)
 	PackedInt64Array impacts; // Ключи снарядов, показ которых дошёл до касания с прошлого take_impacts
+	LocalVector<Transform3D> space_xf; // Позы кадра пространств роя (мир ← оси), этот кадр
 
 	void _put(int p_type, const Vector3 &p_head, const Vector3 &p_tail, real_t p_scale);
 	void _commit(Type &p_type);

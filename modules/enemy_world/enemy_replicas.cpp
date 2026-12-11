@@ -2,6 +2,7 @@
 
 #include "core/config/engine.h"
 #include "core/math/math_funcs.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/node_3d.h"
@@ -342,6 +343,9 @@ PackedInt32Array EnemyReplicas::tick(double p_seek) {
 		}
 	}
 	last_tick_usec = OS::get_singleton()->get_ticks_usec() - t0;
+	if (spaces.size() > 1) {
+		callable_mp(this, &EnemyReplicas::_ride_hits).call_deferred(); // Позы хит-тел этого тика уже поставлены
+	}
 	return due_handles;
 }
 
@@ -501,6 +505,26 @@ Vector3 EnemyReplicas::replica_arm_tilt(int p_h, int p_side) const {
 	ERR_FAIL_COND_V(!_valid(p_h), Vector3());
 	ERR_FAIL_INDEX_V(p_side, EnemyRig::ARMS, Vector3());
 	return reps[p_h].arms.tumb[p_side].tilt;
+}
+
+void EnemyReplicas::_ride_hits() {
+	for (uint32_t i = 1; i < spaces.size(); i++) {
+		Object *o = spaces[i].frame ? ObjectDB::get_instance(spaces[i].node_id) : nullptr;
+		if (o != nullptr) {
+			o->call(SNAME("ride"), callable_mp(this, &EnemyReplicas::_carry_hits).bind((int)i));
+		}
+	}
+}
+
+void EnemyReplicas::_carry_hits(const Transform3D &p_step, int p_space) {
+	const uint64_t now = Engine::get_singleton()->get_physics_frames();
+	for (Replica &r : reps) {
+		if (!r.used || r.space != p_space) {
+			continue;
+		}
+		const ObjectID ids[EnemyHitRide::COUNT] = { r.tumb.hit_id, r.arms.tumb[0].hit_id, r.arms.tumb[1].hit_id };
+		r.hit_ride.ride(ids, now, p_step);
+	}
 }
 
 int EnemyReplicas::replica_wake_state(int p_h) const {
