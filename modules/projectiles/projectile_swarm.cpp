@@ -1,8 +1,10 @@
 #include "projectile_swarm.h"
 
 #include "core/object/class_db.h"
+#include "scene/3d/node_3d.h"
 
 ProjectileSwarm::ProjectileSwarm() {
+	spaces.push_back(Space()); // Мир
 	contact_steps.push_back(0.01);
 	contact_steps.push_back(0.04);
 }
@@ -29,6 +31,27 @@ RID ProjectileSwarm::_sphere(real_t p_radius) {
 	return rid;
 }
 
+int ProjectileSwarm::space_add(Node3D *p_frame) {
+	ERR_FAIL_NULL_V(p_frame, -1);
+	Space s;
+	s.node_id = p_frame->get_instance_id();
+	spaces.push_back(s);
+	_space_xforms();
+	return (int)spaces.size() - 1;
+}
+
+// Позы запросов пространств этого тика (одна и та же до и после commit системы — AGENTS §2.5).
+void ProjectileSwarm::_space_xforms() {
+	for (uint32_t i = 1; i < spaces.size(); i++) {
+		Object *o = ObjectDB::get_instance(spaces[i].node_id);
+		spaces[i].xf = o ? (Transform3D)o->call(SNAME("query_xform")) : Transform3D();
+	}
+}
+
+const Transform3D &ProjectileSwarm::_xf(int p_space) const {
+	return spaces[p_space > 0 && p_space < (int)spaces.size() ? p_space : 0].xf;
+}
+
 int ProjectileSwarm::_find(int64_t p_key) const {
 	for (uint32_t i = 0; i < shots.size(); i++) {
 		if (shots[i].key == p_key) {
@@ -50,13 +73,14 @@ void ProjectileSwarm::setup(int p_mask, const PackedFloat64Array &p_contact_step
 
 int64_t ProjectileSwarm::add(bool p_auth, int64_t p_born_tick, double p_t0_local, const Vector3 &p_p0,
 		const Vector3 &p_v0, double p_gravity, real_t p_radius, double p_life, const TypedArray<RID> &p_exclude,
-		double p_wake_extra, int p_view_type) {
+		double p_wake_extra, int p_view_type, int p_space) {
 	if ((int)shots.size() >= max_live) {
 		removed_ev.push_back(shots[0].key);
 		shots.remove_at(0);
 	}
 	Shot s;
 	s.key = next_key++;
+	s.space = p_space > 0 && p_space < (int)spaces.size() ? p_space : 0;
 	s.auth = p_auth;
 	s.born_tick = p_born_tick;
 	s.t0_local = p_t0_local;
@@ -67,7 +91,7 @@ int64_t ProjectileSwarm::add(bool p_auth, int64_t p_born_tick, double p_t0_local
 	s.life = p_life;
 	s.wake_extra = p_wake_extra;
 	s.view_type = p_view_type;
-	s.shown = p_p0;
+	s.shown = _xf(s.space).xform(p_p0);
 	s.q.shape_rid = _sphere(p_radius);
 	s.q.collision_mask = mask;
 	for (int i = 0; i < p_exclude.size(); i++) {
@@ -94,6 +118,7 @@ void ProjectileSwarm::stop(int64_t p_key, double p_age, const Vector3 &p_point, 
 	s.has_impact = true;
 	s.hit_point = p_point;
 	s.hit_normal = p_normal;
+	s.hit_local = _xf(s.space).affine_inverse().xform(p_point);
 	stopped_ev.push_back(s.key);
 }
 
@@ -102,6 +127,7 @@ void ProjectileSwarm::step(const Ref<World3D> &p_world, int64_t p_tick, int p_tp
 	PhysicsDirectSpaceState3D *space = p_world->get_direct_space_state();
 	ERR_FAIL_NULL(space);
 	const double tps = (double)MAX(1, p_tps);
+	_space_xforms();
 	uint32_t i = 0;
 	while (i < shots.size()) {
 		Shot &s = shots[i];
@@ -127,8 +153,9 @@ void ProjectileSwarm::_advance(PhysicsDirectSpaceState3D *p_space, Shot &p_s, do
 		return;
 	}
 	const double a0 = p_s.swept_age;
-	const Vector3 from = p_s.pos_at(a0);
-	const Vector3 motion = p_s.pos_at(p_age) - from;
+	const Transform3D &xf = _xf(p_s.space); // Путь — относительно системы: оба конца в её позе запросов этого тика
+	const Vector3 from = xf.xform(p_s.pos_at(a0));
+	const Vector3 motion = xf.xform(p_s.pos_at(p_age)) - from;
 	p_s.q.transform = Transform3D(Basis(), from);
 	p_s.q.motion = motion;
 	real_t safe = 1.0;
@@ -149,6 +176,7 @@ void ProjectileSwarm::_advance(PhysicsDirectSpaceState3D *p_space, Shot &p_s, do
 	// Точка касания — на поверхности под центром сферы: point из rest_info в форке — центр формы минус глубина
 	// проникновения (внутри сферы), берётся только нормаль.
 	p_s.hit_point = at - p_s.hit_normal * p_s.radius;
+	p_s.hit_local = xf.affine_inverse().xform(p_s.hit_point);
 	p_s.info = Dictionary();
 	if (p_s.auth && touched) {
 		Dictionary d;
@@ -206,13 +234,14 @@ Dictionary ProjectileSwarm::state(int64_t p_key) const {
 
 // Точки интереса сна врагов (EnemyWakePoints): свои летящие — позиция на swept_age, радиус — путь за lead плюс
 // размах хит-форм shot_r плюс сплеш рецепта.
-PackedVector4Array ProjectileSwarm::append_wake(const PackedVector4Array &p_points, double p_lead, double p_shot_r) const {
+PackedVector4Array ProjectileSwarm::append_wake(const PackedVector4Array &p_points, double p_lead, double p_shot_r) {
 	PackedVector4Array out = p_points;
+	_space_xforms();
 	for (const Shot &s : shots) {
 		if (!s.auth || s.stopped()) {
 			continue;
 		}
-		const Vector3 at = s.pos_at(s.swept_age);
+		const Vector3 at = _xf(s.space).xform(s.pos_at(s.swept_age));
 		const double r = (double)s.vel_at(s.swept_age).length() * p_lead + p_shot_r + s.wake_extra;
 		out.push_back(Vector4(at.x, at.y, at.z, (real_t)r));
 	}
@@ -222,8 +251,10 @@ PackedVector4Array ProjectileSwarm::append_wake(const PackedVector4Array &p_poin
 void ProjectileSwarm::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("setup", "mask", "contact_steps", "max_live", "keep_s"), &ProjectileSwarm::setup);
 	ClassDB::bind_method(D_METHOD("add", "auth", "born_tick", "t0_local", "p0", "v0", "gravity", "radius", "life",
-								 "exclude", "wake_extra", "view_type"),
-			&ProjectileSwarm::add);
+								 "exclude", "wake_extra", "view_type", "space"),
+			&ProjectileSwarm::add, DEFVAL(0));
+	ClassDB::bind_method(D_METHOD("space_add", "frame"), &ProjectileSwarm::space_add);
+	ClassDB::bind_method(D_METHOD("get_space_count"), &ProjectileSwarm::get_space_count);
 	ClassDB::bind_method(D_METHOD("stop", "key", "age", "point", "normal"), &ProjectileSwarm::stop);
 	ClassDB::bind_method(D_METHOD("step", "world", "tick", "tps", "net_now"), &ProjectileSwarm::step);
 	ClassDB::bind_method(D_METHOD("events_stopped"), &ProjectileSwarm::events_stopped);

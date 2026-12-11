@@ -3,6 +3,7 @@
 #include "enemy_anim.h"
 #include "enemy_arms.h"
 #include "enemy_backoff.h"
+#include "enemy_hit_ride.h"
 #include "enemy_rig.h"
 #include "enemy_tumbler.h"
 #include "enemy_views.h"
@@ -93,6 +94,7 @@ private:
 		EnemyAnim anim;
 		EnemyArms arms;
 		EnemyWake wake;
+		EnemyHitRide hit_ride; // Хит-тела с шагом системы пространства (_ride_hits)
 		EnemyBackoff bo; // Числа уступки своему игроку (replica_set_backoff)
 		Vector3 bo_off; // Местная добавка к позе снимка (система bo_space, горизонталь)
 		Vector3 bo_prev; // Поза снимка прошлого тика (система bo_space)
@@ -112,6 +114,9 @@ private:
 
 	LocalVector<Replica> reps;
 	LocalVector<Space> spaces; // 0 — корень карты; пусто — мир
+	// Конец тика: хит-тела копий подвижных пространств — с шагом системы (как EnemyBodies::_ride_hits)
+	void _ride_hits();
+	void _carry_hits(const Transform3D &p_step, int p_space);
 	LocalVector<int> free_handles;
 	HashMap<int, int> by_net;
 	Ref<EnemyViews> views;

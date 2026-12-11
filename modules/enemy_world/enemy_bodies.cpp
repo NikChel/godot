@@ -3,6 +3,7 @@
 #include "core/config/engine.h"
 #include "core/config/project_settings.h"
 #include "core/math/math_funcs.h"
+#include "core/object/callable_mp.h"
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/physics/area_3d.h"
@@ -57,6 +58,26 @@ int EnemyBodies::space_add(const Ref<EnemyWorld> &p_crowd, Node3D *p_frame) {
 void EnemyBodies::space_set_ready(int p_space, bool p_ready) {
 	ERR_FAIL_INDEX(p_space, (int)spaces.size());
 	spaces[p_space].ready = p_ready;
+}
+
+void EnemyBodies::_ride_hits() {
+	for (uint32_t i = 1; i < spaces.size(); i++) {
+		Object *o = spaces[i].frame ? ObjectDB::get_instance(spaces[i].node_id) : nullptr;
+		if (o != nullptr) {
+			o->call(SNAME("ride"), callable_mp(this, &EnemyBodies::_carry_hits).bind((int)i));
+		}
+	}
+}
+
+void EnemyBodies::_carry_hits(const Transform3D &p_step, int p_space) {
+	const uint64_t now = Engine::get_singleton()->get_physics_frames();
+	for (Body &b : bodies) {
+		if (!b.used || b.dead || b.space != p_space) {
+			continue;
+		}
+		const ObjectID ids[EnemyHitRide::COUNT] = { b.tumb.hit_id, b.arms.tumb[0].hit_id, b.arms.tumb[1].hit_id };
+		b.hit_ride.ride(ids, now, p_step);
+	}
 }
 
 void EnemyBodies::set_floor_spaces(const PackedInt64Array &p_ids, const PackedInt32Array &p_spaces) {
@@ -674,6 +695,9 @@ PackedInt32Array EnemyBodies::tick(real_t p_delta) {
 				b.arms.place(**b.rig, b.anim, _avatar_xf(b, body));
 			}
 		}
+	}
+	if (spaces.size() > 1) {
+		callable_mp(this, &EnemyBodies::_ride_hits).call_deferred(); // Позы хит-тел этого тика уже поставлены
 	}
 	last_tick_usec = OS::get_singleton()->get_ticks_usec() - t0;
 	return events;

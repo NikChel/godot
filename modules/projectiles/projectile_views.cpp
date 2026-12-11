@@ -1,6 +1,7 @@
 #include "projectile_views.h"
 
 #include "core/object/class_db.h"
+#include "core/object/object.h"
 #include "servers/rendering/rendering_server.h"
 
 ProjectileViews::~ProjectileViews() {
@@ -101,9 +102,16 @@ void ProjectileViews::frame(const Ref<ProjectileSwarm> &p_swarm, int64_t p_frame
 		}
 		f++;
 	}
+	space_xf.resize(p_swarm.is_valid() ? p_swarm->spaces.size() : 1);
+	space_xf[0] = Transform3D();
+	for (uint32_t i = 1; i < space_xf.size(); i++) {
+		Object *o = ObjectDB::get_instance(p_swarm->spaces[i].node_id);
+		space_xf[i] = o ? (Transform3D)o->call(SNAME("render_xform"), p_alpha) : Transform3D();
+	}
 	if (p_swarm.is_valid()) {
 		const double tps = (double)MAX(1, p_tps);
 		for (ProjectileSwarm::Shot &s : p_swarm->shots) {
+			const Transform3D &xf = space_xf[s.space < (int)space_xf.size() ? s.space : 0];
 			double age;
 			if (s.auth) {
 				age = (double(p_frames - s.born_tick) - 1.0 + p_alpha) / tps;
@@ -116,22 +124,24 @@ void ProjectileViews::frame(const Ref<ProjectileSwarm> &p_swarm, int64_t p_frame
 					s.flashed = true;
 					Flash fl;
 					fl.type = s.view_type;
-					fl.at = s.hit_point;
+					fl.space = s.space;
+					fl.at = s.hit_local;
 					fl.left = FLASH_S;
 					flashes.push_back(fl);
 					impacts.push_back(s.key);
 				}
 				continue;
 			}
-			const Vector3 p = s.pos_at(age);
+			const Vector3 p = xf.xform(s.pos_at(age));
 			s.shown = p;
 			const bool known = s.view_type >= 0 && s.view_type < (int)types.size();
 			const double trail = known ? types[s.view_type].trail : 0.0;
-			_put(s.view_type, p, trail > 0.0 ? s.pos_at(MAX(0.0, age - trail)) : p, 1.0f);
+			_put(s.view_type, p, trail > 0.0 ? xf.xform(s.pos_at(MAX(0.0, age - trail))) : p, 1.0f);
 		}
 	}
 	for (const Flash &fl : flashes) {
-		_put(fl.type, fl.at, fl.at, FLASH_SCALE * (real_t)(fl.left / FLASH_S));
+		const Vector3 at = space_xf[fl.space < (int)space_xf.size() ? fl.space : 0].xform(fl.at);
+		_put(fl.type, at, at, FLASH_SCALE * (real_t)(fl.left / FLASH_S));
 	}
 	for (Type &t : types) {
 		_commit(t);
