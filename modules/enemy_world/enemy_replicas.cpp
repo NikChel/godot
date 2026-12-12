@@ -6,6 +6,7 @@
 #include "core/object/class_db.h"
 #include "core/os/os.h"
 #include "scene/3d/node_3d.h"
+#include "scene/main/scene_tree.h"
 
 #include <cstring>
 
@@ -40,6 +41,11 @@ int EnemyReplicas::space_add(Node3D *p_frame) {
 	s.frame = true;
 	spaces.push_back(s);
 	_space_xforms();
+	SceneTree *st = SceneTree::get_singleton();
+	const Callable post = callable_mp(this, &EnemyReplicas::_post_hits);
+	if (st != nullptr && !st->is_connected(SNAME("physics_frame"), post)) {
+		st->connect(SNAME("physics_frame"), post); // Перенос хит-тел шагом системы — в начале тика (EnemyHitRide)
+	}
 	return (int)spaces.size() - 1;
 }
 
@@ -523,7 +529,13 @@ void EnemyReplicas::_carry_hits(const Transform3D &p_step, int p_space) {
 			continue;
 		}
 		const ObjectID ids[EnemyHitRide::COUNT] = { r.tumb.hit_id, r.arms.tumb[0].hit_id, r.arms.tumb[1].hit_id };
-		r.hit_ride.ride(ids, now, p_step);
+		r.hit_ride.record(ids, now, p_step);
+	}
+}
+
+void EnemyReplicas::_post_hits() {
+	for (Replica &r : reps) {
+		r.hit_ride.apply();
 	}
 }
 

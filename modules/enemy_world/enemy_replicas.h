@@ -114,9 +114,11 @@ private:
 
 	LocalVector<Replica> reps;
 	LocalVector<Space> spaces; // 0 — корень карты; пусто — мир
-	// Конец тика: хит-тела копий подвижных пространств — с шагом системы (как EnemyBodies::_ride_hits)
+	// Хит-тела копий подвижных пространств — с шагом системы (как EnemyBodies::_ride_hits): запись в конце тика, перенос в
+	// начале следующего (_post_hits)
 	void _ride_hits();
 	void _carry_hits(const Transform3D &p_step, int p_space);
+	void _post_hits();
 	LocalVector<int> free_handles;
 	HashMap<int, int> by_net;
 	Ref<EnemyViews> views;

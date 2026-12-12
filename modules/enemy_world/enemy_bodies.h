@@ -462,10 +462,12 @@ private:
 
 	bool _valid(int p_h) const;
 	void _space_xforms();
-	// Конец тика (отложенный вызов из tick — после всех узлов): хит-тела тел подвижных пространств — с шагом системы
-	// (ReferenceFrame.ride: шаг этого тика сразу и снова на commit позже — AGENTS §2.5; EnemyHitRide)
+	// Конец тика (отложенный вызов из tick — после всех узлов): хит-тела тел подвижных пространств — шаг системы в запись
+	// (ReferenceFrame.ride: шаг этого тика сразу и снова на commit позже — AGENTS §2.5); начало следующего тика
+	// (physics_frame SceneTree — после шага PhysX, до узлов): перенос шагом (EnemyHitRide)
 	void _ride_hits();
 	void _carry_hits(const Transform3D &p_step, int p_space);
+	void _post_hits();
 	EnemyWorld *_crowd(const Body &p_b) const;
 	bool _nav_ok(const Body &p_b) const;
 	void _set_space(int p_h, Body &r_b, int p_space, CharacterBody3D *p_body);

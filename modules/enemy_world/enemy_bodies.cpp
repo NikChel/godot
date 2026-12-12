@@ -9,6 +9,7 @@
 #include "scene/3d/physics/area_3d.h"
 #include "scene/3d/physics/character_body_3d.h"
 #include "scene/3d/physics/rigid_body_3d.h"
+#include "scene/main/scene_tree.h"
 #include "scene/resources/3d/world_3d.h"
 
 static const real_t LN2 = 0.6931471805599453f;
@@ -52,6 +53,11 @@ int EnemyBodies::space_add(const Ref<EnemyWorld> &p_crowd, Node3D *p_frame) {
 	s.frame = true;
 	spaces.push_back(s);
 	_space_xforms();
+	SceneTree *st = SceneTree::get_singleton();
+	const Callable post = callable_mp(this, &EnemyBodies::_post_hits);
+	if (st != nullptr && !st->is_connected(SNAME("physics_frame"), post)) {
+		st->connect(SNAME("physics_frame"), post); // Перенос хит-тел шагом системы — в начале тика (EnemyHitRide)
+	}
 	return (int)spaces.size() - 1;
 }
 
@@ -76,7 +82,13 @@ void EnemyBodies::_carry_hits(const Transform3D &p_step, int p_space) {
 			continue;
 		}
 		const ObjectID ids[EnemyHitRide::COUNT] = { b.tumb.hit_id, b.arms.tumb[0].hit_id, b.arms.tumb[1].hit_id };
-		b.hit_ride.ride(ids, now, p_step);
+		b.hit_ride.record(ids, now, p_step);
+	}
+}
+
+void EnemyBodies::_post_hits() {
+	for (Body &b : bodies) {
+		b.hit_ride.apply();
 	}
 }
 

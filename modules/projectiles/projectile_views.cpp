@@ -124,7 +124,7 @@ void ProjectileViews::frame(const Ref<ProjectileSwarm> &p_swarm, int64_t p_frame
 					s.flashed = true;
 					Flash fl;
 					fl.type = s.view_type;
-					fl.space = s.space;
+					fl.space = s.hit_space; // Касание тела чужой системы — вспышка едет с ней
 					fl.at = s.hit_local;
 					fl.left = FLASH_S;
 					flashes.push_back(fl);
