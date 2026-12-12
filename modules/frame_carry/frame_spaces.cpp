@@ -1,5 +1,6 @@
 #include "frame_spaces.h"
 
+#include "core/math/math_funcs.h"
 #include "core/string/print_string.h"
 #include "scene/3d/node_3d.h"
 #include "scene/3d/physics/area_3d.h"
@@ -21,6 +22,7 @@ void FrameSpaces::sync(const Array &p_frames) {
 		f.query = n->call(SNAME("query_xform"));
 		f.step = n->call(SNAME("step_xform"));
 		f.field = _field(n);
+		f.by_state = n->get(SNAME("space_by_state")).booleanize(); // нет свойства (проект до правила) — по объёму
 		const int fi = (int)frames.size();
 		frames.push_back(f);
 		const Array zs = n->get(SNAME("zones"));
@@ -36,6 +38,8 @@ void FrameSpaces::sync(const Array &p_frames) {
 			const Transform3D zx = z->get_global_transform();
 			zt.to_local = zx.affine_inverse();
 			zt.accel = z->call(SNAME("accel"));
+			const Area3D *za = Object::cast_to<Area3D>(z);
+			zt.damp = za ? za->get_linear_damp() : 0.0;
 			const AABB &b = zt.shape->bounds;
 			const real_t scale = MAX(zx.basis.get_scale_abs().x, MAX(zx.basis.get_scale_abs().y, zx.basis.get_scale_abs().z));
 			const real_t r = b.size.length() * 0.5f * scale + NEAR_MARGIN;
@@ -130,13 +134,17 @@ Vector3 FrameSpaces::_field(Node3D *p_frame) {
 }
 
 // Зона подвижной системы, в которой точка (мир, поза запросов этого тика): точка — шагом своей системы к позе commit,
-// где уже стоят её зоны; выше priority — та. −1 — ни в одной.
-int FrameSpaces::zone_at(const Vector3 &p_point) const {
+// где уже стоят её зоны; выше priority — та. p_by_state: −1 — системы любого правила, 0 — только по объёму, 1 — только по
+// состоянию. −1 — ни в одной.
+int FrameSpaces::zone_at(const Vector3 &p_point, int p_by_state) const {
 	int best = -1;
 	int fi = -1;
 	Vector3 q;
 	for (uint32_t i = 0; i < zones.size(); i++) {
 		const ZoneTick &z = zones[i];
+		if (p_by_state >= 0 && (int)frames[z.frame].by_state != p_by_state) {
+			continue;
+		}
 		if (z.frame != fi) {
 			fi = z.frame;
 			q = frames[fi].step.xform(p_point);
@@ -146,6 +154,53 @@ int FrameSpaces::zone_at(const Vector3 &p_point) const {
 		}
 	}
 	return best;
+}
+
+// Зона системы p_frame у точки (мир, поза запросов): из её зон, содержащих точку, — выше priority; ни одна — первая зона
+// системы (тело системы вне её коробок: тяжесть и сопротивление — её). −1 — у системы зон нет.
+int FrameSpaces::frame_zone(int p_frame, const Vector3 &p_point) const {
+	if (p_frame < 0 || p_frame >= (int)frames.size()) {
+		return -1;
+	}
+	const Vector3 q = frames[p_frame].step.xform(p_point);
+	int first = -1;
+	int best = -1;
+	for (uint32_t i = 0; i < zones.size(); i++) {
+		const ZoneTick &z = zones[i];
+		if (z.frame != p_frame) {
+			continue;
+		}
+		if (first < 0) {
+			first = (int)i;
+		}
+		if ((best < 0 || z.shape->priority > zones[best].shape->priority) && _contains(z, q)) {
+			best = (int)i;
+		}
+	}
+	return best >= 0 ? best : first;
+}
+
+// Расстояние точки (мир, поза запросов) до коробок зон системы p_frame — в кадре зоны, как GravityZone.distance_out:
+// внутри коробки — 0; зон нет — INF.
+real_t FrameSpaces::distance_out(int p_frame, const Vector3 &p_point) const {
+	real_t d = Math::INF;
+	if (p_frame < 0 || p_frame >= (int)frames.size()) {
+		return d;
+	}
+	const Vector3 q = frames[p_frame].step.xform(p_point);
+	for (const ZoneTick &z : zones) {
+		if (z.frame != p_frame) {
+			continue;
+		}
+		const ZoneShape &s = *z.shape;
+		const Vector3 l = z.to_local.xform(q);
+		for (uint32_t i = 0; i < s.boxes.size(); i++) {
+			const Vector3 lb = s.rot[i] ? s.inv[i].xform(l) : l;
+			const AABB &b = s.boxes[i];
+			d = MIN(d, lb.distance_to(lb.clamp(b.position, b.get_end())));
+		}
+	}
+	return d;
 }
 
 // Точка у какой-нибудь зоны систем (сфера её коробок + NEAR_MARGIN): дальше за тик в зону не попасть.
