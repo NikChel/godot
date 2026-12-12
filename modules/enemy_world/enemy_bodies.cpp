@@ -472,6 +472,12 @@ void EnemyBodies::body_push(int p_h, const Vector3 &p_r, const Vector3 &p_j) {
 	}
 }
 
+bool EnemyBodies::body_knock(int p_h) {
+	ERR_FAIL_COND_V(!_valid(p_h), false);
+	Body &b = bodies[p_h];
+	return !b.dead && b.tumb.knock();
+}
+
 Transform3D EnemyBodies::body_tumble_base(int p_h) const {
 	ERR_FAIL_COND_V(!_valid(p_h), Transform3D());
 	const Body &b = bodies[p_h];
@@ -1779,6 +1785,7 @@ void EnemyBodies::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("body_net_pos", "handle"), &EnemyBodies::body_net_pos);
 	ClassDB::bind_method(D_METHOD("body_set_tumbler", "handle", "hit_body", "inertia", "frequency", "damping", "fall_angle", "down_angle", "height", "down_time", "rise_time", "stagger_angle", "knockback"), &EnemyBodies::body_set_tumbler);
 	ClassDB::bind_method(D_METHOD("body_push", "handle", "arm", "impulse"), &EnemyBodies::body_push);
+	ClassDB::bind_method(D_METHOD("body_knock", "handle"), &EnemyBodies::body_knock);
 	ClassDB::bind_method(D_METHOD("body_tumble_base", "handle"), &EnemyBodies::body_tumble_base);
 	ClassDB::bind_method(D_METHOD("body_set_rig", "handle", "rig", "arm_l", "arm_r"), &EnemyBodies::body_set_rig);
 	ClassDB::bind_method(D_METHOD("body_play", "handle", "clip"), &EnemyBodies::body_play);

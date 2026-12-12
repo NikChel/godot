@@ -609,6 +609,7 @@ public:
 	// Неваляшка: хит-тело и настройки (углы — рад), толчок (плечо и импульс — кадр основания), основание (мир), наклон
 	void body_set_tumbler(int p_h, Node3D *p_hit_body, real_t p_inertia, real_t p_frequency, real_t p_damping, real_t p_fall_angle, real_t p_down_angle, real_t p_height, real_t p_down_time, real_t p_rise_time, real_t p_stagger_angle, real_t p_knockback);
 	void body_push(int p_h, const Vector3 &p_r, const Vector3 &p_j);
+	bool body_knock(int p_h); // Сбит сразу (EnemyTumbler::knock; события FALL нет — куклу берёт вызвавший); true — сбит
 	Transform3D body_tumble_base(int p_h) const;
 	Vector3 body_tumble_spin(int p_h) const;
 	Vector3 body_tilt(int p_h) const;
