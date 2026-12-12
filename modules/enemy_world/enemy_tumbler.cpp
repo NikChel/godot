@@ -30,6 +30,14 @@ void EnemyTumbler::push(const Vector3 &p_r, const Vector3 &p_j) {
 	}
 }
 
+bool EnemyTumbler::knock() {
+	if (state != STAND || !can_fall) {
+		return false;
+	}
+	_lie();
+	return true;
+}
+
 bool EnemyTumbler::step(real_t p_dt) {
 	const uint8_t was = state;
 	real_t a = tilt.length();

@@ -169,6 +169,7 @@ public:
 	void replica_set_tumbler(int p_h, Node3D *p_hit_body, real_t p_inertia, real_t p_frequency, real_t p_damping, real_t p_fall_angle, real_t p_down_angle, real_t p_height, real_t p_down_time, real_t p_rise_time, real_t p_stagger_angle, real_t p_knockback);
 	void replica_set_knockdown(int p_h, real_t p_pivot_height, real_t p_knock_time); // Как EnemyBodies.body_set_knockdown
 	void replica_push(int p_h, const Vector3 &p_r, const Vector3 &p_j);
+	bool replica_knock(int p_h); // Как EnemyBodies.body_knock
 	Transform3D replica_tumble_base(int p_h) const;
 	Vector3 replica_tumble_spin(int p_h) const;
 	Vector3 replica_tilt(int p_h) const;

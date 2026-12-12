@@ -437,6 +437,11 @@ void EnemyReplicas::replica_push(int p_h, const Vector3 &p_r, const Vector3 &p_j
 	reps[p_h].tumb.push(p_r, p_j);
 }
 
+bool EnemyReplicas::replica_knock(int p_h) {
+	ERR_FAIL_COND_V(!_valid(p_h), false);
+	return reps[p_h].tumb.knock();
+}
+
 Transform3D EnemyReplicas::replica_tumble_base(int p_h) const {
 	ERR_FAIL_COND_V(!_valid(p_h), Transform3D());
 	const Replica &r = reps[p_h];
@@ -625,6 +630,7 @@ void EnemyReplicas::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("tick", "seek"), &EnemyReplicas::tick);
 	ClassDB::bind_method(D_METHOD("replica_set_tumbler", "handle", "hit_body", "inertia", "frequency", "damping", "fall_angle", "down_angle", "height", "down_time", "rise_time", "stagger_angle", "knockback"), &EnemyReplicas::replica_set_tumbler);
 	ClassDB::bind_method(D_METHOD("replica_push", "handle", "arm", "impulse"), &EnemyReplicas::replica_push);
+	ClassDB::bind_method(D_METHOD("replica_knock", "handle"), &EnemyReplicas::replica_knock);
 	ClassDB::bind_method(D_METHOD("replica_set_knockdown", "handle", "pivot_height", "knock_time"), &EnemyReplicas::replica_set_knockdown);
 	ClassDB::bind_method(D_METHOD("replica_tumble_base", "handle"), &EnemyReplicas::replica_tumble_base);
 	ClassDB::bind_method(D_METHOD("replica_tumble_spin", "handle"), &EnemyReplicas::replica_tumble_spin);
