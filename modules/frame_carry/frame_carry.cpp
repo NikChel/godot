@@ -18,8 +18,8 @@ bool FrameCarry::_dynamic(const RigidBody3D *p_rb) {
 	if (p_rb == nullptr || !p_rb->is_inside_tree() || p_rb->is_freeze_enabled()) {
 		return false;
 	}
-	const PhysicsServer3D::BodyMode m = PhysicsServer3D::get_singleton()->body_get_mode(p_rb->get_rid());
-	return m == PhysicsServer3D::BODY_MODE_RIGID || m == PhysicsServer3D::BODY_MODE_RIGID_LINEAR;
+	const PS3DE::BodyMode m = PhysicsServer3D::get_singleton()->body_get_mode(p_rb->get_rid());
+	return m == PS3DE::BODY_MODE_RIGID || m == PS3DE::BODY_MODE_RIGID_LINEAR;
 }
 
 int FrameCarry::_rider(ObjectID p_id) const {
@@ -83,8 +83,8 @@ void FrameCarry::_place(RigidBody3D *p_rb, int p_zi, uint64_t p_t) {
 	r.zone = spaces.zones[p_zi].id;
 	r.zi = p_zi;
 	r.written = false;
-	r.v = ps->body_get_state(r.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
-	r.w = ps->body_get_state(r.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY);
+	r.v = ps->body_get_state(r.rid, PS3DE::BODY_STATE_LINEAR_VELOCITY);
+	r.w = ps->body_get_state(r.rid, PS3DE::BODY_STATE_ANGULAR_VELOCITY);
 	_gravity(r, p_rb, spaces.zones[p_zi].accel);
 	_damp(r, p_rb, p_zi);
 	ridden[spaces.zones[p_zi].frame] = 1;
@@ -98,19 +98,19 @@ void FrameCarry::_damp(Rider &r_r, RigidBody3D *p_rb, int p_zi) {
 	const FrameSpaces::ZoneTick &z = spaces.zones[p_zi];
 	if (!spaces.frames[z.frame].by_state) {
 		if (r_r.damped) {
-			ps->body_set_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP_MODE, (int)p_rb->get_linear_damp_mode());
-			ps->body_set_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP, p_rb->get_linear_damp());
+			ps->body_set_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP_MODE, (int)p_rb->get_linear_damp_mode());
+			ps->body_set_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP, p_rb->get_linear_damp());
 			r_r.damped = false;
 		}
 		return;
 	}
 	const bool combine = p_rb->get_linear_damp_mode() == RigidBody3D::DAMP_MODE_COMBINE;
 	const real_t k = combine ? z.damp + p_rb->get_linear_damp() : p_rb->get_linear_damp();
-	if ((int)ps->body_get_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP_MODE) != (int)PhysicsServer3D::BODY_DAMP_MODE_REPLACE) {
-		ps->body_set_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP_MODE, (int)PhysicsServer3D::BODY_DAMP_MODE_REPLACE);
+	if ((int)ps->body_get_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP_MODE) != (int)PS3DE::BODY_DAMP_MODE_REPLACE) {
+		ps->body_set_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP_MODE, (int)PS3DE::BODY_DAMP_MODE_REPLACE);
 	}
-	if (!Math::is_equal_approx((real_t)ps->body_get_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP), k)) {
-		ps->body_set_param(r_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP, k);
+	if (!Math::is_equal_approx((real_t)ps->body_get_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP), k)) {
+		ps->body_set_param(r_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP, k);
 	}
 	r_r.damped = true;
 }
@@ -119,8 +119,8 @@ void FrameCarry::_damp(Rider &r_r, RigidBody3D *p_rb, int p_zi) {
 // при смене (смена силы будит тело: в стоящей системе спящее спит).
 void FrameCarry::_gravity(const Rider &p_r, RigidBody3D *p_rb, const Vector3 &p_accel) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	if ((double)ps->body_get_param(p_r.rid, PhysicsServer3D::BODY_PARAM_GRAVITY_SCALE) != 0.0) {
-		ps->body_set_param(p_r.rid, PhysicsServer3D::BODY_PARAM_GRAVITY_SCALE, 0.0);
+	if ((double)ps->body_get_param(p_r.rid, PS3DE::BODY_PARAM_GRAVITY_SCALE) != 0.0) {
+		ps->body_set_param(p_r.rid, PS3DE::BODY_PARAM_GRAVITY_SCALE, 0.0);
 	}
 	const Vector3 f = p_accel * (p_rb->get_mass() * p_rb->get_gravity_scale()); // своих постоянных сил у предметов нет
 	if (!ps->body_get_constant_force(p_r.rid).is_equal_approx(f)) {
@@ -135,11 +135,11 @@ void FrameCarry::_restore(const Rider &p_r) {
 		return;
 	}
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	ps->body_set_param(p_r.rid, PhysicsServer3D::BODY_PARAM_GRAVITY_SCALE, rb->get_gravity_scale());
+	ps->body_set_param(p_r.rid, PS3DE::BODY_PARAM_GRAVITY_SCALE, rb->get_gravity_scale());
 	ps->body_set_constant_force(p_r.rid, Vector3());
 	if (p_r.damped) {
-		ps->body_set_param(p_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP_MODE, (int)rb->get_linear_damp_mode());
-		ps->body_set_param(p_r.rid, PhysicsServer3D::BODY_PARAM_LINEAR_DAMP, rb->get_linear_damp());
+		ps->body_set_param(p_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP_MODE, (int)rb->get_linear_damp_mode());
+		ps->body_set_param(p_r.rid, PS3DE::BODY_PARAM_LINEAR_DAMP, rb->get_linear_damp());
 	}
 }
 
@@ -239,8 +239,8 @@ void FrameCarry::_carry(Rider &r_r, const Transform3D &p_step, const FrameSpaces
 
 void FrameCarry::_write(const Rider &p_r, const Vector3 &p_v, const Vector3 &p_w) {
 	PhysicsServer3D *ps = PhysicsServer3D::get_singleton();
-	ps->body_set_state(p_r.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY, p_v);
-	ps->body_set_state(p_r.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY, p_w);
+	ps->body_set_state(p_r.rid, PS3DE::BODY_STATE_LINEAR_VELOCITY, p_v);
+	ps->body_set_state(p_r.rid, PS3DE::BODY_STATE_ANGULAR_VELOCITY, p_w);
 }
 
 // Шаг системы этого тика (ReferenceFrame.ride: сразу и на каждый commit этого тика) — всем её пассажирам этого тика;
@@ -402,9 +402,9 @@ void FrameCarry::post() {
 			continue;
 		}
 		if ((double)r.eps.length_squared() > EPS_MIN * EPS_MIN) {
-			Transform3D xf = ps->body_get_state(r.rid, PhysicsServer3D::BODY_STATE_TRANSFORM);
+			Transform3D xf = ps->body_get_state(r.rid, PS3DE::BODY_STATE_TRANSFORM);
 			xf.origin += r.eps;
-			ps->body_set_state(r.rid, PhysicsServer3D::BODY_STATE_TRANSFORM, xf);
+			ps->body_set_state(r.rid, PS3DE::BODY_STATE_TRANSFORM, xf);
 			// Без эха: поза уже на сервере (set_ignore_transform_notification у Node3D защищён; флаг уведомления — то же
 			// условие постановки в очередь, Node3D::_propagate_transform_changed)
 			const bool notify = rb->is_transform_notification_enabled();
@@ -412,8 +412,8 @@ void FrameCarry::post() {
 			rb->set_global_transform(xf);
 			rb->set_notify_transform(notify);
 		}
-		const Vector3 v = ps->body_get_state(r.rid, PhysicsServer3D::BODY_STATE_LINEAR_VELOCITY);
-		const Vector3 w = ps->body_get_state(r.rid, PhysicsServer3D::BODY_STATE_ANGULAR_VELOCITY);
+		const Vector3 v = ps->body_get_state(r.rid, PS3DE::BODY_STATE_LINEAR_VELOCITY);
+		const Vector3 w = ps->body_get_state(r.rid, PS3DE::BODY_STATE_ANGULAR_VELOCITY);
 		rb->set_linear_velocity(v - r.u);
 		rb->set_angular_velocity(w - r.uw);
 	}

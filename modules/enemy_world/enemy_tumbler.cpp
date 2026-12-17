@@ -118,7 +118,7 @@ void EnemyTumbler::place(const Transform3D &p_base, real_t p_yaw) const {
 	const Basis tilted = basis();
 	const Transform3D pose = p_base * Transform3D(tilted * Basis(UP_AXIS, p_yaw), -tilted.xform(pivot())); // Основание — в точке качания
 	hit->set_global_transform(pose);
-	PhysicsServer3D::get_singleton()->body_set_state(hit->get_rid(), PhysicsServer3D::BODY_STATE_TRANSFORM, pose); // Сразу этому тику
+	PhysicsServer3D::get_singleton()->body_set_state(hit->get_rid(), PS3DE::BODY_STATE_TRANSFORM, pose); // Сразу этому тику
 }
 
 void EnemyTumbler::log_state() const {

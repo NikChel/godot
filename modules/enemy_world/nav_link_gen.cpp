@@ -404,11 +404,11 @@ bool EnemyLinkGen::_level_taken(real_t p_y) const {
 
 // Попадание луча вниз через q (от base_y + RAY_UP), координаты корня карты.
 bool EnemyLinkGen::_ground(const Vector3 &p_q, real_t p_base_y, Vector3 &r_hit) const {
-	PhysicsDirectSpaceState3D::RayParameters rq;
+	PS3DT::RayParameters rq;
 	rq.from = root.xform(Vector3(p_q.x, p_base_y + RAY_UP, p_q.z));
 	rq.to = root.xform(Vector3(p_q.x, p_base_y - RAY_DOWN, p_q.z));
 	rq.collision_mask = WORLD_MASK;
-	PhysicsDirectSpaceState3D::RayResult r;
+	PS3DT::RayResult r;
 	if (!space->intersect_ray(rq, r)) {
 		return false;
 	}
@@ -490,7 +490,7 @@ void EnemyLinkGen::_trajectory(int p_kind, const Vector3 &p_a, const Vector3 &p_
 // Тело ходока (капсула над ногами на LIFT) проходит траекторию без касаний мира.
 bool EnemyLinkGen::_clear(const LocalVector<Vector3> &p_traj) const {
 	const Vector3 lift(0.0f, LIFT + BODY_H * 0.5f, 0.0f);
-	PhysicsDirectSpaceState3D::ShapeParameters q;
+	PS3DT::ShapeParameters q;
 	q.shape_rid = capsule;
 	q.collision_mask = WORLD_MASK;
 	for (uint32_t i = 1; i < p_traj.size(); i++) {

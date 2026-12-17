@@ -265,11 +265,11 @@ real_t EnemyBodies::_hover_lift(Body &r_b, CharacterBody3D *p_body, const Transf
 	const real_t y = inv.xform(center).dot(lup);
 	if (!r_b.rays_known || (p_now + (uint64_t)r_b.slot) % HOVER_RAY_TICKS == 0) {
 		PhysicsDirectSpaceState3D *ss = p_body->get_world_3d()->get_direct_space_state();
-		PhysicsDirectSpaceState3D::RayParameters rq;
+		PS3DT::RayParameters rq;
 		rq.from = center;
 		rq.collision_mask = FLOOR_LAYER;
 		rq.exclude.insert(p_body->get_rid());
-		PhysicsDirectSpaceState3D::RayResult hit;
+		PS3DT::RayResult hit;
 		rq.to = center - up * HOVER_PROBE;
 		r_b.floor_hit = ss->intersect_ray(rq, hit);
 		if (r_b.floor_hit) {
@@ -453,12 +453,12 @@ bool EnemyBodies::_fly_nav(const Body &p_b) const {
 // Точка пола под телом (мир): луч вниз от центра по слою мира на HOVER_PROBE; пола нет — ноги.
 Vector3 EnemyBodies::_fly_ground(const Body &p_b, CharacterBody3D *p_body) const {
 	const Vector3 pos = p_body->get_global_position();
-	PhysicsDirectSpaceState3D::RayParameters rq;
+	PS3DT::RayParameters rq;
 	rq.from = pos + p_b.up * CENTER_H;
 	rq.to = rq.from - p_b.up * HOVER_PROBE;
 	rq.collision_mask = FLOOR_LAYER;
 	rq.exclude.insert(p_body->get_rid());
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	return p_body->get_world_3d()->get_direct_space_state()->intersect_ray(rq, hit) ? hit.position : pos;
 }
 

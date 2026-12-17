@@ -519,8 +519,8 @@ private:
 	real_t _try_step(CharacterBody3D *p_body, const Vector3 &p_motion_h, const Vector3 &p_up, uint32_t p_mask, bool p_stepped);
 	static bool _wall_in_mask(CharacterBody3D *p_body, const Vector3 &p_dir, const Vector3 &p_up, uint32_t p_mask);
 	void _bodies_outside(CharacterBody3D *p_body, const Vector3 &p_up, uint32_t p_mask, HashSet<RID> &r_out);
-	static real_t _probe(CharacterBody3D *p_body, PhysicsServer3D::MotionParameters &r_params, const Vector3 &p_fwd, const Vector3 &p_up, uint32_t p_mask);
-	static bool _test(CharacterBody3D *p_body, PhysicsServer3D::MotionParameters &r_params, const Transform3D &p_from, const Vector3 &p_motion, PhysicsServer3D::MotionResult &r_res);
+	static real_t _probe(CharacterBody3D *p_body, PS3DT::MotionParameters &r_params, const Vector3 &p_fwd, const Vector3 &p_up, uint32_t p_mask);
+	static bool _test(CharacterBody3D *p_body, PS3DT::MotionParameters &r_params, const Transform3D &p_from, const Vector3 &p_motion, PS3DT::MotionResult &r_res);
 	// Полёт (enemy_bodies_flight.cpp)
 	bool _grid_ok(const Body &p_b) const;
 	void _zone_tick(Body &r_b, CharacterBody3D *p_body);

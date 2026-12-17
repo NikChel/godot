@@ -48,7 +48,7 @@ bool ProjectileSwarm::_sweep_frames(PhysicsDirectSpaceState3D *p_space, const Sh
 			}
 		}
 		const Vector3 motion = p_to - from;
-		PhysicsDirectSpaceState3D::ShapeParameters q;
+		PS3DT::ShapeParameters q;
 		q.shape_rid = p_s.q.shape_rid;
 		q.collision_mask = p_s.q.collision_mask;
 		for (const RID &rid : p_s.own_ex) {
@@ -60,7 +60,7 @@ bool ProjectileSwarm::_sweep_frames(PhysicsDirectSpaceState3D *p_space, const Sh
 			q.motion = motion * p_limit;
 			real_t safe = 1.0;
 			real_t unsafe = 1.0;
-			PhysicsDirectSpaceState3D::ShapeRestInfo info;
+			PS3DT::ShapeRestInfo info;
 			if (!p_space->cast_motion(q, safe, unsafe, &info) || unsafe >= (real_t)1.0 || !info.rid.is_valid()) {
 				break;
 			}
@@ -73,7 +73,7 @@ bool ProjectileSwarm::_sweep_frames(PhysicsDirectSpaceState3D *p_space, const Sh
 			r_hit.u = u;
 			r_hit.at = from + motion * u;
 			r_hit.info = info;
-			PhysicsDirectSpaceState3D::ShapeRestInfo ri;
+			PS3DT::ShapeRestInfo ri;
 			if (_contact(p_space, q, r_hit.at, motion.normalized(), ri) && ri.rid == info.rid) {
 				r_hit.info = ri;
 			}

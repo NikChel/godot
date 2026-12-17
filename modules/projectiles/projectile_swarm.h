@@ -51,7 +51,7 @@ class ProjectileSwarm : public RefCounted {
 		double life = 1.0;
 		double wake_extra = 0.0; // Радиус сплеша рецепта для точки интереса, м
 		int view_type = 0; // Номер типа показа (ProjectileViews)
-		PhysicsDirectSpaceState3D::ShapeParameters q; // Свип своего пространства: форма; exclude — стрелка и тела систем
+		PS3DT::ShapeParameters q; // Свип своего пространства: форма; exclude — стрелка и тела систем
 		LocalVector<RID> own_ex; // Исключения стрелка (add)
 		uint32_t ex_ver = 0; // Версия тел систем в q.exclude (solids_ver)
 		double swept_age = 0.0;
@@ -92,7 +92,7 @@ class ProjectileSwarm : public RefCounted {
 		int space = 0;
 		real_t u = 1.0; // Доля отрезка тика
 		Vector3 at; // Центр снаряда в касании (мир, поза запросов системы)
-		PhysicsDirectSpaceState3D::ShapeRestInfo info;
+		PS3DT::ShapeRestInfo info;
 	};
 
 	LocalVector<Shot> shots; // Порядок добавления
@@ -112,8 +112,8 @@ class ProjectileSwarm : public RefCounted {
 	Transform3D _query(int p_space) const;
 	int _find(int64_t p_key) const;
 	void _advance(PhysicsDirectSpaceState3D *p_space, Shot &p_s, double p_age);
-	bool _contact(PhysicsDirectSpaceState3D *p_space, PhysicsDirectSpaceState3D::ShapeParameters &p_q, const Vector3 &p_at,
-			const Vector3 &p_dir, PhysicsDirectSpaceState3D::ShapeRestInfo &r_info);
+	bool _contact(PhysicsDirectSpaceState3D *p_space, PS3DT::ShapeParameters &p_q, const Vector3 &p_at,
+			const Vector3 &p_dir, PS3DT::ShapeRestInfo &r_info);
 	// projectile_swarm_frames.cpp
 	void _exclude_solids(HashSet<RID> &r_ex, int p_keep) const;
 	void _shot_exclude(Shot &p_s) const;

@@ -56,7 +56,7 @@ struct EnemyHitRide {
 			}
 			const Transform3D pose = step * base[i];
 			c->set_global_transform(pose);
-			PhysicsServer3D::get_singleton()->body_set_state(c->get_rid(), PhysicsServer3D::BODY_STATE_TRANSFORM, pose);
+			PhysicsServer3D::get_singleton()->body_set_state(c->get_rid(), PS3DE::BODY_STATE_TRANSFORM, pose);
 		}
 	}
 

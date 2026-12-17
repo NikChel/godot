@@ -202,7 +202,7 @@ void ProjectileSwarm::_advance(PhysicsDirectSpaceState3D *p_space, Shot &p_s, do
 	p_s.swept_age = age_hit;
 	p_s.stop_age = age_hit;
 	p_s.has_impact = true;
-	PhysicsDirectSpaceState3D::ShapeRestInfo sri;
+	PS3DT::ShapeRestInfo sri;
 	bool touched = true;
 	Vector3 at;
 	if (by_frame) {
@@ -238,8 +238,8 @@ void ProjectileSwarm::_advance(PhysicsDirectSpaceState3D *p_space, Shot &p_s, do
 }
 
 // Коллайдер в точке касания: форма сдвигается чуть за касание по ходу (касание без проникновения overlap не видит).
-bool ProjectileSwarm::_contact(PhysicsDirectSpaceState3D *p_space, PhysicsDirectSpaceState3D::ShapeParameters &p_q,
-		const Vector3 &p_at, const Vector3 &p_dir, PhysicsDirectSpaceState3D::ShapeRestInfo &r_info) {
+bool ProjectileSwarm::_contact(PhysicsDirectSpaceState3D *p_space, PS3DT::ShapeParameters &p_q,
+		const Vector3 &p_at, const Vector3 &p_dir, PS3DT::ShapeRestInfo &r_info) {
 	p_q.motion = Vector3();
 	for (const real_t step : contact_steps) {
 		p_q.transform = Transform3D(Basis(), p_at + p_dir * step);

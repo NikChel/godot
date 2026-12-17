@@ -246,12 +246,12 @@ bool EnemyBodies::_follow_floor(int p_h, Body &r_b, CharacterBody3D *p_body, uin
 		return false;
 	}
 	const Vector3 pos = p_body->get_global_position();
-	PhysicsDirectSpaceState3D::RayParameters rq;
+	PS3DT::RayParameters rq;
 	rq.from = pos + r_b.up * FLOOR_RAY_UP;
 	rq.to = pos - r_b.up * FLOOR_RAY_DOWN;
 	rq.collision_mask = FLOOR_LAYER;
 	rq.exclude.insert(p_body->get_rid());
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	if (!p_body->get_world_3d()->get_direct_space_state()->intersect_ray(rq, hit)) {
 		return false;
 	}
@@ -1440,7 +1440,7 @@ bool EnemyBodies::_sees(const Body &p_b, CharacterBody3D *p_body, int p_ti) cons
 // без неё — луч.
 bool EnemyBodies::_line_free(const Body &p_b, CharacterBody3D *p_body, PhysicsDirectSpaceState3D *p_space, const Vector3 &p_from, const Vector3 &p_to) const {
 	if (p_b.sight_shape.is_valid() && p_b.sight_r > 0.0f) {
-		PhysicsDirectSpaceState3D::ShapeParameters q;
+		PS3DT::ShapeParameters q;
 		q.shape_rid = p_b.sight_shape;
 		q.transform = Transform3D(Basis(), p_from);
 		q.motion = p_to - p_from;
@@ -1451,12 +1451,12 @@ bool EnemyBodies::_line_free(const Body &p_b, CharacterBody3D *p_body, PhysicsDi
 		p_space->cast_motion(q, safe, unsafe);
 		return safe >= 1.0f;
 	}
-	PhysicsDirectSpaceState3D::RayParameters rq;
+	PS3DT::RayParameters rq;
 	rq.from = p_from;
 	rq.to = p_to;
 	rq.collision_mask = FLOOR_LAYER;
 	rq.exclude.insert(p_body->get_rid());
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	return !p_space->intersect_ray(rq, hit);
 }
 
@@ -1592,7 +1592,7 @@ real_t EnemyBodies::_try_step(CharacterBody3D *p_body, const Vector3 &p_motion_h
 	if (rest < 0.001f) {
 		return 0.0f;
 	}
-	PhysicsServer3D::MotionParameters params;
+	PS3DT::MotionParameters params;
 	params.margin = p_body->get_safe_margin();
 	_bodies_outside(p_body, p_up, p_mask, params.exclude_bodies);
 	return _probe(p_body, params, dir * rest, p_up, p_mask);
@@ -1600,7 +1600,7 @@ real_t EnemyBodies::_try_step(CharacterBody3D *p_body, const Vector3 &p_motion_h
 
 bool EnemyBodies::_wall_in_mask(CharacterBody3D *p_body, const Vector3 &p_dir, const Vector3 &p_up, uint32_t p_mask) {
 	for (int i = 0; i < p_body->get_slide_collision_count(); i++) {
-		const PhysicsServer3D::MotionResult r = p_body->get_slide_collision(i);
+		const PS3DT::MotionResult r = p_body->get_slide_collision(i);
 		const Vector3 n = r.collisions[0].normal;
 		if (n.angle_to(p_up) <= p_body->get_floor_max_angle() || n.dot(p_dir) > -0.1f) {
 			continue;
@@ -1619,20 +1619,20 @@ void EnemyBodies::_bodies_outside(CharacterBody3D *p_body, const Vector3 &p_up, 
 		ps->shape_set_data(query_sphere, QUERY_R);
 	}
 	PhysicsDirectSpaceState3D *space = p_body->get_world_3d()->get_direct_space_state();
-	PhysicsDirectSpaceState3D::ShapeParameters q;
+	PS3DT::ShapeParameters q;
 	q.shape_rid = query_sphere;
 	q.transform = Transform3D(Basis(), p_body->get_global_position() + p_up * QUERY_UP);
 	q.collision_mask = ~p_mask;
 	q.exclude.insert(p_body->get_rid());
-	PhysicsDirectSpaceState3D::ShapeResult res[32];
+	PS3DT::ShapeResult res[32];
 	const int n = space->intersect_shape(q, res, 32);
 	for (int i = 0; i < n; i++) {
 		r_out.insert(res[i].rid);
 	}
 }
 
-real_t EnemyBodies::_probe(CharacterBody3D *p_body, PhysicsServer3D::MotionParameters &r_params, const Vector3 &p_fwd, const Vector3 &p_up, uint32_t p_mask) {
-	PhysicsServer3D::MotionResult res;
+real_t EnemyBodies::_probe(CharacterBody3D *p_body, PS3DT::MotionParameters &r_params, const Vector3 &p_fwd, const Vector3 &p_up, uint32_t p_mask) {
+	PS3DT::MotionResult res;
 	Transform3D t = p_body->get_global_transform();
 	// 1. Вверх (потолок ниже STEP_H — сколько есть)
 	Vector3 up_m = p_up * STEP_H;
@@ -1665,12 +1665,12 @@ real_t EnemyBodies::_probe(CharacterBody3D *p_body, PhysicsServer3D::MotionParam
 	}
 	// 4. Пол — поверхность ступени за точкой касания (луч вниз), не нормаль касания с кромкой
 	const Vector3 hit_at = res.collisions[0].position + dir * EDGE_AHEAD;
-	PhysicsDirectSpaceState3D::RayParameters rq;
+	PS3DT::RayParameters rq;
 	rq.from = hit_at + p_up * EDGE_SPAN;
 	rq.to = hit_at - p_up * EDGE_SPAN;
 	rq.collision_mask = p_mask;
 	rq.exclude.insert(p_body->get_rid());
-	PhysicsDirectSpaceState3D::RayResult hit;
+	PS3DT::RayResult hit;
 	if (!p_body->get_world_3d()->get_direct_space_state()->intersect_ray(rq, hit)) {
 		return 0.0f;
 	}
@@ -1685,7 +1685,7 @@ real_t EnemyBodies::_probe(CharacterBody3D *p_body, PhysicsServer3D::MotionParam
 	return rise;
 }
 
-bool EnemyBodies::_test(CharacterBody3D *p_body, PhysicsServer3D::MotionParameters &r_params, const Transform3D &p_from, const Vector3 &p_motion, PhysicsServer3D::MotionResult &r_res) {
+bool EnemyBodies::_test(CharacterBody3D *p_body, PS3DT::MotionParameters &r_params, const Transform3D &p_from, const Vector3 &p_motion, PS3DT::MotionResult &r_res) {
 	r_params.from = p_from;
 	r_params.motion = p_motion;
 	return PhysicsServer3D::get_singleton()->body_test_motion(p_body->get_rid(), r_params, &r_res);
