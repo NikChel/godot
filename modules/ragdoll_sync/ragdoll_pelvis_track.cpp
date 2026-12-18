@@ -111,9 +111,12 @@ bool RagdollPelvisTrack::tick(RigidBody3D *p_pelvis, double p_now, double p_one_
 	const Transform3D sx = p_spaces.get(space);
 	const Transform3D local = sample(seek);
 	if (catch_t >= 0.0 && catch_pending) { // разница своей позы и буфера — в первый тик следования (оси пространства)
+		// Своя поза — после шага прошлого тика, буфер — в момент показа тиком раньше: разница одного момента, и в этом тике
+		// таз идёт ходом буфера за шаг, а не стоит (на ходу — отстал бы на шаг тела за тик).
 		const Transform3D cur = sx.affine_inverse() * p_pelvis->get_global_transform();
-		catch_p = cur.origin - local.origin;
-		catch_q = (cur.basis.get_rotation_quaternion() * local.basis.get_rotation_quaternion().inverse()).normalized();
+		const Transform3D was = sample(seek - dt);
+		catch_p = cur.origin - was.origin;
+		catch_q = (cur.basis.get_rotation_quaternion() * was.basis.get_rotation_quaternion().inverse()).normalized();
 		if (catch_q.w < 0.0) {
 			catch_q = -catch_q;
 		}
@@ -146,9 +149,15 @@ bool RagdollPelvisTrack::tick(RigidBody3D *p_pelvis, double p_now, double p_one_
 		prev_sp = last_sp;
 		return doze; // таз стоит — тело не трогается (кукла засыпает)
 	}
-	prev = driven ? last : to;
-	prev_l = driven ? last_l : to_l;
-	prev_sp = driven ? last_sp : space;
+	if (driven) {
+		prev = last;
+		prev_l = last_l;
+		prev_sp = last_sp;
+	} else { // первый шаг кинематики — от позы, где таз сейчас: скорость таза (release) — ход этого шага, а не ноль
+		prev = p_pelvis->get_global_transform();
+		prev_l = sx.affine_inverse() * prev;
+		prev_sp = space;
+	}
 	last = to;
 	last_l = to_l;
 	last_sp = space;
