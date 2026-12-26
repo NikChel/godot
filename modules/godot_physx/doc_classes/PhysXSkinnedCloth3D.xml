@@ -6,17 +6,36 @@
 	<description>
 		Simulates a surface of a skinned [MeshInstance3D] (set [member mesh_instance_path]) as cloth driven by the character's animation. Every vertex has a max distance it may stray from where the animation puts it: [code]0[/code] follows the animation exactly (shoulders, a waistband), larger values swing freely (a hem, the tail of a cape). The distances are painted per vertex with [member max_distances], read from the mesh's vertex colors ([member use_vertex_color]), or ramped automatically from [member pin_height] down to [member max_distance] at the lowest point of the mesh.
 		To paint them in the editor, select the node and press [b]Paint Cloth[/b] in the 3D viewport toolbar. The garment turns into a heat map of its max distances (blue follows the animation, red swings furthest). Drag with the left mouse button to paint toward [b]Value[/b], hold [kbd]Shift[/kbd] to paint toward [code]0[/code], or hold [kbd]Ctrl[/kbd] to smooth. [b]Fill[/b] sets every vertex to [b]Value[/b], and [b]Ramp[/b] starts over from the automatic ramp. Each stroke can be undone.
-		The cloth runs on the GPU with compute shaders, so it works on any GPU the renderer supports (no CUDA needed). It collides with the character's physical bones: give the skeleton a [PhysicalBoneSimulator3D] with [PhysicalBone3D]s (select the [Skeleton3D] and use [b]Skeleton3D > Create Physical Skeleton[/b] in the 3D toolbar), and every enabled capsule, sphere or box [CollisionShape3D] on them is a collider, exactly where the editor shows it as the animation moves the bones. Edit, add or remove those shapes to fit the body; the physical bones don't need to simulate. Their sizes, placement and [member CollisionShape3D.disabled] apply live while the game runs (adding or removing a shape needs [method rebuild]). Up to 64 capsules / spheres and 32 boxes. Without a physical skeleton, capsules are placed automatically between the hips, spine, legs and arms (humanoid-profile or common Unreal-style bone names), fitted to [member body_mesh_path] if set. [member use_physical_bones] off uses the automatic capsules even with physical bones, [member physical_bone_skip] leaves bones out, and [method set_body_capsules] adds capsules of your own, all live. Collisions are swept across the solver's substeps, so fast limbs don't jump through the cloth, and they win over the max distances: where a limb moves further than the cloth may stray, the cloth moves past its limit rather than letting the limb show through. A [member backstop] keeps the cloth from sinking into the body. Free vertices are also tethered to their nearest pinned vertex, so long garments don't stretch.
+		The cloth runs on the GPU with compute shaders, so it works on any GPU the renderer supports (no CUDA needed). It collides with the character's physical bones: give the skeleton a [PhysicalBoneSimulator3D] with [PhysicalBone3D]s (select the [Skeleton3D] and use [b]Skeleton3D > Create Physical Skeleton[/b] in the 3D toolbar), and every enabled capsule, sphere or box [CollisionShape3D] on them is a collider, exactly where the editor shows it as the animation moves the bones. Edit, add or remove those shapes to fit the body; the physical bones don't need to simulate. Their sizes, placement and [member CollisionShape3D.disabled] apply live while the game runs (adding or removing a shape needs [method rebuild]). Up to 64 capsules / spheres and 32 boxes. Without a physical skeleton, capsules are placed automatically between the hips, spine, legs and arms (humanoid-profile or common Unreal-style bone names), fitted to [member body_mesh_path] if set. [member use_physical_bones] off uses the automatic capsules even with physical bones, [member physical_bone_skip] leaves bones out, and [method set_body_capsules] adds capsules of your own, all live. Collisions are swept across the solver's substeps, so fast limbs don't jump through the cloth, and they win over the max distances: where a limb moves further than the cloth may stray, the cloth moves past its limit rather than letting the limb show through. A [member backstop] keeps the cloth from sinking into the body. With [member world_mask] and [method gather_world] it also rests on the floor, the walls and the crates around the character. Every collision, friction included, is relative to the collider's own motion. Free vertices are also tethered to their nearest pinned vertex, so long garments don't stretch.
 		The source mesh is hidden while the cloth runs and drawn instead from the simulated positions, read straight from GPU textures (no CPU readback). By default it's drawn with a built-in material that takes the source material's albedo texture, albedo colour and roughness; to draw it your own way, set [member render_material].
 		Runs only in a running game, not in the editor. The node should process after whatever poses the skeleton (an [AnimationPlayer] or [AnimationTree]); its default [member Node.process_priority] of [code]100[/code] does that.
 	</description>
 	<tutorials>
 	</tutorials>
 	<methods>
+		<method name="carry">
+			<return type="void" />
+			<param index="0" name="motion" type="Transform3D" />
+			<description>
+				Moves the cloth's whole state (its particles with their velocities, and where the colliders were) by [param motion], a world-space transform, before the next step. For a character inside something that moves, such as a lift or a vehicle's cabin: call it every frame with how that has moved since the last frame ([code]now * last.affine_inverse()[/code]), and the cloth swings in there as if it stood still, at any speed. Calls add up until the next step. To let the cloth feel some of the motion, add it to [member extra_acceleration].
+			</description>
+		</method>
 		<method name="compute_height_ramp" qualifiers="const">
 			<return type="PackedFloat32Array" />
 			<description>
 				The automatic max distances, one per vertex of [member surface]: [code]0[/code] at and above [member pin_height], rising linearly to [member max_distance] at the mesh's lowest point. Empty if the source mesh can't be found.
+			</description>
+		</method>
+		<method name="gather_world">
+			<return type="void" />
+			<param index="0" name="center" type="Vector3" />
+			<param index="1" name="radius" type="float" />
+			<param index="2" name="open" type="Vector3" />
+			<param index="3" name="frame" type="Transform3D" default="Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)" />
+			<description>
+				Collects the floor, walls and crates for the cloth to rest on: the faces of the bodies on [member world_mask] within [param radius] of [param center]. Call it once per physics tick, in [method Node._physics_process], and [method place_world] every frame. Boxes, convex shapes, cylinders, triangle meshes and world boundaries count; spheres, capsules and height maps don't (give the first two with [method set_body_capsules]). At most 32 shapes and 256 faces; the nearest and largest faces go first.
+				A face stops the cloth from its front only, so cloth that ended up behind one can come back. A [ConcavePolygonShape3D] with [member ConcavePolygonShape3D.backface_collision] has two fronts: the one toward [param open] counts, a point that's always in the open, such as the middle of the character.
+				[param frame] is the moving system the character is in (a lift, a cabin), where the physics queries see it this tick: bodies that move with it are kept in its axes, and [method place_world] puts them where it's drawn.
 			</description>
 		</method>
 		<method name="get_body_capsules" qualifiers="const">
@@ -61,6 +80,28 @@
 				For each vertex of the render copy (the source surface's vertices, in order), the particle it's drawn from, as built; empty while the cloth isn't built. With [method get_render_instance], a script that draws the garment itself can find both without reading the mesh back from the GPU.
 			</description>
 		</method>
+		<method name="get_world_faces" qualifiers="const">
+			<return type="PackedVector3Array" />
+			<description>
+				The faces of the world the cloth collides with, as last placed, for debugging: three corners each, in world space.
+			</description>
+		</method>
+		<method name="mirror_world">
+			<return type="void" />
+			<param index="0" name="of" type="PhysXSkinnedCloth3D" />
+			<param index="1" name="mirror" type="Transform3D" />
+			<description>
+				Takes over the world of another cloth, as it was last placed, transformed by [param mirror] (which may be a reflection): for a copy of the character in a mirror. Call it every frame instead of [method gather_world] and [method place_world].
+			</description>
+		</method>
+		<method name="place_world">
+			<return type="void" />
+			<param index="0" name="fraction" type="float" />
+			<param index="1" name="frame" type="Transform3D" default="Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)" />
+			<description>
+				Puts what [method gather_world] collected where it's drawn this frame: [param fraction] of the way between the last two physics ticks (see [method Engine.get_physics_interpolation_fraction]), and with [param frame] where the moving system is drawn. Call it every frame.
+			</description>
+		</method>
 		<method name="rebuild">
 			<return type="void" />
 			<description>
@@ -70,7 +111,7 @@
 		<method name="reset">
 			<return type="void" />
 			<description>
-				Puts the cloth back on the animated pose at rest, e.g. after teleporting the character.
+				Puts the cloth back on the animated pose at rest, e.g. after teleporting the character. The colliders start over with it, so they aren't swept through the cloth from where they were.
 			</description>
 		</method>
 		<method name="set_body_capsules">
@@ -119,6 +160,12 @@
 		</member>
 		<member name="fixed_gravity" type="Vector3" setter="set_fixed_gravity" getter="get_fixed_gravity" default="Vector3(0, -9.8, 0)">
 			The gravity the cloth uses when [member use_world_gravity] is off, in m/s².
+		</member>
+		<member name="item_mask" type="int" setter="set_item_mask" getter="get_item_mask" default="0">
+			Physics layers of loose items. Of the bodies on them, [method gather_world] takes only boxes and convex shapes at least [member item_size] thick, such as crates; give thinner ones with [method set_body_capsules]. The layers count only if they're in [member world_mask] too.
+		</member>
+		<member name="item_size" type="float" setter="set_item_size" getter="get_item_size" default="0.25">
+			The least thickness (meters) of an item [method gather_world] takes from the layers of [member item_mask]. A thinner one would slip between the cloth's particles.
 		</member>
 		<member name="lift" type="float" setter="set_lift" getter="get_lift" default="0.2">
 			Sideways push from air flowing across the cloth, which makes slack cloth ripple. Only applies with wind.
@@ -189,7 +236,7 @@
 			Which surface of the mesh is the cloth. While the cloth runs, only that surface of the source [MeshInstance3D] is hidden (its simulated copy draws in its place), so a character imported as one mesh with the body, hair and garments as separate surfaces keeps the rest visible. The source surface's own material override is put back when the cloth stops. A one-surface mesh hides the whole node, as before.
 		</member>
 		<member name="thickness" type="float" setter="set_thickness" getter="get_thickness" default="0.012">
-			Extra distance (meters) the cloth keeps from the body capsules.
+			Extra distance (meters) the cloth keeps from the body capsules and the world's faces.
 		</member>
 		<member name="use_physical_bones" type="bool" setter="set_use_physical_bones" getter="get_use_physical_bones" default="true">
 			If [code]true[/code], the cloth collides with the physical bones' shapes when the skeleton has any (else with the automatic capsules). If [code]false[/code], always with the automatic capsules, for a skeleton whose physical bones are there for something else (a ragdoll). Changing it on a built cloth gathers the colliders again, without a rebuild.
@@ -211,6 +258,9 @@
 		</member>
 		<member name="wind_turbulence" type="float" setter="set_wind_turbulence" getter="get_wind_turbulence" default="0.4">
 			Adds a swirling gust on top of the steady wind, as a fraction of its speed. The whole cloth feels the same gust at once.
+		</member>
+		<member name="world_mask" type="int" setter="set_world_mask" getter="get_world_mask" default="0">
+			Physics layers of the world the cloth rests on: the floor, walls and crates [method gather_world] collects. [code]0[/code] turns it off.
 		</member>
 	</members>
 </class>

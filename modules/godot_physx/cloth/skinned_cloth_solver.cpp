@@ -42,7 +42,12 @@
 #include "servers/rendering/rendering_server.h"
 
 namespace {
-constexpr int PARAMS_BYTES = 160; // 10 * vec4, std140 -- see skinned_cloth.glsl's Params
+constexpr int PARAMS_BYTES = 208; // 13 * vec4, std140 -- see skinned_cloth.glsl's Params
+constexpr int PARAMS_FLOATS = 44; // ... after its two ivec4 of counts
+constexpr int PARAM_DT = 0; // indices into those floats
+constexpr int PARAM_DT_RATIO = 26;
+constexpr int PARAM_WORLD_BODIES = 27;
+constexpr int PARAM_CARRY = 32;
 constexpr uint32_t GROUP = 64; // local_size_x
 
 uint32_t groups_for(int p_count) {
@@ -157,7 +162,7 @@ void SkinnedClothSolverGPU::rt_free_buffers() {
 	uniform_set = RID();
 	RID *rids[] = { &buf_params, &buf_rest, &buf_skin_idx, &buf_skin_w, &buf_bones, &buf_target, &buf_target_prev,
 		&buf_pos, &buf_prev, &buf_constraints, &buf_tethers, &buf_capsules, &buf_adj_offsets, &buf_adj_pairs, &tex_pos, &tex_nrm,
-		&buf_rest_normal, &buf_target_normal, &buf_cell_head, &buf_cell_next, &buf_self_delta };
+		&buf_rest_normal, &buf_target_normal, &buf_cell_head, &buf_cell_next, &buf_self_delta, &buf_world };
 	for (RID *r : rids) {
 		if (r->is_valid()) {
 			rd->free_rid(*r);
@@ -224,6 +229,9 @@ void SkinnedClothSolverGPU::rt_build(Ref<SkinnedClothSolverGPU> p_self, PackedFl
 	buf_cell_head = storage_from(rd, nullptr, hash_size * 4);
 	buf_cell_next = storage_from(rd, nullptr, n * 4);
 	buf_self_delta = storage_from(rd, nullptr, n * 16);
+	buf_world = storage_from(rd, nullptr, MAX_WORLD_BODIES * 128 + MAX_WORLD_FACES * 48);
+	world_revision = 0;
+	last_dt = 0.0f;
 
 	tex_width = MIN(n, 1024);
 	tex_height = (n + tex_width - 1) / tex_width;
@@ -265,8 +273,8 @@ void SkinnedClothSolverGPU::rt_build(Ref<SkinnedClothSolverGPU> p_self, PackedFl
 		u.append_id(images[i]);
 		uniforms.push_back(u);
 	}
-	const RID normals[] = { buf_rest_normal, buf_target_normal, buf_cell_head, buf_cell_next, buf_self_delta };
-	for (int i = 0; i < 5; i++) {
+	const RID normals[] = { buf_rest_normal, buf_target_normal, buf_cell_head, buf_cell_next, buf_self_delta, buf_world };
+	for (int i = 0; i < 6; i++) {
 		RD::Uniform u;
 		u.uniform_type = RD::UNIFORM_TYPE_STORAGE_BUFFER;
 		u.binding = 16 + i;
@@ -282,7 +290,8 @@ void SkinnedClothSolverGPU::rt_reset(Ref<SkinnedClothSolverGPU> p_self) {
 	needs_reset = true;
 }
 
-void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_params, int p_substeps) {
+void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_world_bodies,
+		PackedFloat32Array p_world_faces, uint32_t p_world_revision, PackedFloat32Array p_params, int p_substeps) {
 	if (rd == nullptr || !built.is_set() || uniform_set.is_null()) {
 		return;
 	}
@@ -294,15 +303,31 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	if (!p_boxes.is_empty()) {
 		rd->buffer_update(buf_capsules, MAX_CAPSULES * 64, MIN(p_boxes.size(), MAX_BOXES * 32) * 4, p_boxes.ptr());
 	}
+	const int world_bodies = MIN((int)p_world_bodies.size() / 32, MAX_WORLD_BODIES);
+	if (world_bodies > 0) {
+		rd->buffer_update(buf_world, 0, world_bodies * 128, p_world_bodies.ptr());
+		if (p_world_revision != world_revision) {
+			if (!p_world_faces.is_empty()) {
+				rd->buffer_update(buf_world, MAX_WORLD_BODIES * 128, MIN((int)p_world_faces.size(), MAX_WORLD_FACES * 12) * 4, p_world_faces.ptr());
+			}
+			world_revision = p_world_revision;
+		}
+	}
 	// Params: counts (particles), counts2 (capsules, tex width, bones, boxes), then
 	// the float block the caller packed (step, gravity, limits, output
-	// transform rows, self collision, air = 32 floats).
-	uint8_t params[PARAMS_BYTES];
+	// transform rows, self collision, air, carry = PARAMS_FLOATS floats), with what
+	// only this side knows filled in.
+	alignas(float) uint8_t params[PARAMS_BYTES];
 	memset(params, 0, sizeof(params));
 	const bool aero = p_params.size() >= 32 && (p_params[28] != 0.0f || p_params[29] != 0.0f || p_params[30] != 0.0f) && (p_params[31] > 0.0f || p_params[25] > 0.0f);
 	int32_t counts[8] = { n, hash_size, MAX(p_substeps, 1), aero ? 1 : 0, MIN((int)p_capsules.size() / 16, MAX_CAPSULES), tex_width, bone_count, MIN((int)p_boxes.size() / 32, MAX_BOXES) };
 	memcpy(params, counts, sizeof(counts));
-	memcpy(params + 32, p_params.ptr(), MIN(p_params.size(), 32) * 4);
+	float *floats = reinterpret_cast<float *>(params + sizeof(counts));
+	memcpy(floats, p_params.ptr(), MIN((int)p_params.size(), PARAMS_FLOATS) * 4);
+	// Frames are uneven: a particle's velocity is the path it made in the last substep, to be made in this one's time.
+	floats[PARAM_DT_RATIO] = last_dt > 0.0f ? floats[PARAM_DT] / last_dt : 1.0f;
+	last_dt = floats[PARAM_DT];
+	floats[PARAM_WORLD_BODIES] = (float)world_bodies;
 	const bool self_collision = p_params.size() > 24 && p_params[24] > 0.0f;
 	rd->buffer_update(buf_params, 0, PARAMS_BYTES, params);
 
@@ -330,9 +355,9 @@ void SkinnedClothSolverGPU::rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFlo
 	for (int s = 0; s < substeps; s++) {
 		const float frac = (float)(s + 1) / (float)substeps;
 		if (aero) {
-			run(MODE_AERO, 0, 0, frac, n);
+			run(MODE_AERO, s == 0 ? 1 : 0, 0, frac, n);
 		}
-		run(MODE_INTEGRATE, 0, 0, frac, n);
+		run(MODE_INTEGRATE, s == 0 ? 1 : 0, 0, frac, n);
 		for (int b = 0; b < batches; b++) {
 			const int start = batch_offsets[b];
 			const int count = batch_offsets[b + 1] - start;
@@ -421,7 +446,7 @@ void SkinnedClothSolver::build(const PackedFloat32Array &p_rest, const PackedFlo
 	}
 }
 
-void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFloat32Array &p_capsules, const PackedFloat32Array &p_boxes, double p_delta, int p_substeps, const Settings &p_settings) {
+void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFloat32Array &p_capsules, const PackedFloat32Array &p_boxes, const World &p_world, double p_delta, int p_substeps, const Settings &p_settings) {
 	if (gpu.is_null()) {
 		return;
 	}
@@ -430,10 +455,10 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 	// Velocity kept per substep from a per-second damping fraction.
 	const float keep = Math::pow(1.0f - CLAMP(p_settings.damping, 0.0f, 0.999f), dt);
 	PackedFloat32Array params;
-	params.resize(32);
+	params.resize(PARAMS_FLOATS);
 	params.fill(0.0f);
 	float *w = params.ptrw();
-	w[0] = dt;
+	w[PARAM_DT] = dt;
 	w[1] = keep;
 	// Animation drive given per 1/60 s, applied per substep.
 	w[2] = 1.0f - Math::pow(1.0f - CLAMP(p_settings.animation_drive, 0.0f, 0.999f), dt * 60.0f);
@@ -459,7 +484,14 @@ void SkinnedClothSolver::step(const PackedFloat32Array &p_bones, const PackedFlo
 		w[12 + r * 4 + 2] = o.basis.rows[r].z;
 		w[12 + r * 4 + 3] = o.origin[r];
 	}
-	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_step).bind(gpu, p_bones, p_capsules, p_boxes, params, substeps));
+	const Transform3D &c = p_settings.carry;
+	for (int r = 0; r < 3; r++) {
+		w[PARAM_CARRY + r * 4 + 0] = c.basis.rows[r].x;
+		w[PARAM_CARRY + r * 4 + 1] = c.basis.rows[r].y;
+		w[PARAM_CARRY + r * 4 + 2] = c.basis.rows[r].z;
+		w[PARAM_CARRY + r * 4 + 3] = c.origin[r];
+	}
+	_dispatch(callable_mp(gpu.ptr(), &SkinnedClothSolverGPU::rt_step).bind(gpu, p_bones, p_capsules, p_boxes, p_world.bodies, p_world.faces, p_world.revision, params, substeps));
 }
 
 void SkinnedClothSolver::reset() {

@@ -6,7 +6,9 @@
 // linear-blend-skinned rest position -- and a max distance it may stray from
 // it (0 = follows the animation exactly). Per frame:
 //   MODE_SKIN       targets from this frame's bone matrices (previous kept for
-//                   interpolating across substeps).
+//                   interpolating across substeps); everything kept from the
+//                   last frame first rides along with the moving system the
+//                   character is in (Params::carry_*).
 // Per substep:
 //   MODE_AERO       (only with wind) each particle's share of the air force,
 //                   from its normal and the wind. A pass
@@ -32,8 +34,9 @@
 //                   clothing outside the body), the max-distance sphere
 //                   around the animated target, then body capsules
 //                   (interpolated across the substeps, so fast limbs don't
-//                   jump through the cloth; last, so they win over the
-//                   max distance).
+//                   jump through the cloth; after the max distance, so they
+//                   win over it), then the faces of the world around. All
+//                   collision is relative to the collider's own motion.
 // Once per frame after the substeps:
 //   MODE_RESET      (first frame / teleport) particles placed on the animated pose.
 //   MODE_OUTPUT     per-particle normal from the incident triangles, and
@@ -70,15 +73,20 @@ layout(set = 0, binding = 0, std140) uniform Params {
 	vec4 out_x;
 	vec4 out_y;
 	vec4 out_z;
-	vec4 self_params; // x self-collision thickness (m), 0 = off; y lift
+	vec4 self_params; // x self-collision thickness (m), 0 = off; y lift; z this frame's substep over the last frame's (velocities are kept as the path per substep); w world bodies
 	vec4 air; // xyz wind (m/s), w drag
+	// How the moving system the character is in moved since the last frame (rows of a 3x4 affine transform, world
+	// space; identity = it didn't).
+	vec4 carry_x;
+	vec4 carry_y;
+	vec4 carry_z;
 };
 
 // Per dispatch (push constants -- the uniform buffer can't change between
 // dispatches inside one compute list).
 layout(push_constant, std430) uniform Pass {
 	int mode;
-	int batch_start;
+	int batch_start; // MODE_DISTANCE; in MODE_AERO and MODE_INTEGRATE 1 on the frame's first substep
 	int batch_count;
 	float frac; // substep fraction, for interpolating the animated targets
 }
@@ -142,6 +150,28 @@ layout(set = 0, binding = 19, std430) restrict buffer CellNext {
 layout(set = 0, binding = 20, std430) restrict buffer SelfDelta {
 	vec4 self_delta[]; // MODE_SELF's push, or MODE_AERO's velocity change: never in use at the same time
 };
+// The world around (SkinnedClothWorld): 8 vec4 per body -- where it was last frame (origin, then its x, y, z axes), then
+// where it is now -- and from WORLD_FACES its faces, 3 vec4 each: the corners in the body's own space, counter-clockwise
+// from the front. The body's w's: 0 first face, 4 face count, 1..3 the point its two-sided faces turn their front to
+// (body space), 5 whether its faces are two-sided.
+layout(set = 0, binding = 21, std430) restrict readonly buffer World {
+	vec4 world[];
+};
+#define WORLD_FACES 256 // SkinnedClothSolverGPU::MAX_WORLD_BODIES * 8
+
+vec3 carried(vec3 p) {
+	return vec3(dot(carry_x.xyz, p) + carry_x.w, dot(carry_y.xyz, p) + carry_y.w, dot(carry_z.xyz, p) + carry_z.w);
+}
+
+// Where the last substep ended, as a fraction of the frame.
+float last_frac() {
+	return max(pass.frac - 1.0 / float(max(counts.z, 1)), 0.0);
+}
+
+// The path a particle made in the last substep, for a substep as long as this one.
+vec3 kept_path(vec3 p, vec3 prev_p) {
+	return (p - prev_p) * (pass.batch_start != 0 ? self_params.z : 1.0);
+}
 
 uint cell_hash(ivec3 c) {
 	return (uint(c.x * 73856093) ^ uint(c.y * 19349663) ^ uint(c.z * 83492791)) & uint(counts.y - 1);
@@ -197,18 +227,33 @@ vec2 closest_segments(vec3 p1, vec3 q1, vec3 p2, vec3 q2) {
 	return vec2(s, t);
 }
 
-// Keeps p outside the body capsules. Swept from prev_p (where the particle
+// Keeps p outside the body capsules. Swept from start_p (where the particle
 // was at the start of the substep): a particle whose path this substep
 // crossed a capsule -- carried past a limb by the max-distance limit or by
 // the limb itself moving -- is stopped at the surface on the side it came
-// from, instead of ending up through the limb.
-void project_capsules(inout vec3 p, vec3 prev_p, float frac) {
+// from, instead of ending up through the limb. The path is the one relative
+// to the capsule: a limb that covers more than its own width in a substep
+// still meets what was in its way, and drags it along by friction.
+void project_capsules(inout vec3 p, vec3 start_p, float frac, float frac_last) {
 	float thickness = gravity.w;
 	for (int c = 0; c < counts2.x; c++) {
 		vec4 a = mix(capsules[c * 4], capsules[c * 4 + 2], frac);
 		vec4 b = mix(capsules[c * 4 + 1], capsules[c * 4 + 3], frac);
+		if (max(a.w, b.w) + thickness <= 0.0) {
+			continue; // switched off
+		}
 		vec3 ab = b.xyz - a.xyz;
 		float len2 = max(dot(ab, ab), 1e-8);
+		// Where the particle would be now had it ridden on the capsule. (One that was off until now came from nowhere:
+		// it stands still.)
+		vec3 prev_p = start_p;
+		vec4 a0 = mix(capsules[c * 4], capsules[c * 4 + 2], frac_last);
+		vec4 b0 = mix(capsules[c * 4 + 1], capsules[c * 4 + 3], frac_last);
+		if (min(a0.w, b0.w) > -1.0) {
+			vec3 ab0 = b0.xyz - a0.xyz;
+			float t0 = clamp(dot(start_p - a0.xyz, ab0) / max(dot(ab0, ab0), 1e-8), 0.0, 1.0);
+			prev_p += mix(a.xyz, b.xyz, t0) - mix(a0.xyz, b0.xyz, t0);
+		}
 		// Where prev_p sits relative to this capsule.
 		float tp = clamp(dot(prev_p - a.xyz, ab) / len2, 0.0, 1.0);
 		vec3 qp = a.xyz + ab * tp;
@@ -265,7 +310,9 @@ void project_capsules(inout vec3 p, vec3 prev_p, float frac) {
 // Keeps p outside the body boxes (box collision shapes on physical bones).
 // A particle that crossed into a box this substep is stopped on the face it
 // came through; one that was already inside leaves through the nearest face.
-void project_boxes(inout vec3 p, vec3 prev_p, float frac) {
+// Both ends of its path are taken in the box's own space, so the box's motion
+// doesn't count.
+void project_boxes(inout vec3 p, vec3 prev_p, float frac, float frac_last) {
 	float thickness = gravity.w;
 	for (int k = 0; k < counts2.w; k++) {
 		int base = BOX_BASE + k * 8;
@@ -273,21 +320,24 @@ void project_boxes(inout vec3 p, vec3 prev_p, float frac) {
 		if (c.w < 0.5) {
 			continue; // disabled shape
 		}
+		vec3 dq = prev_p - mix(capsules[base].xyz, capsules[base + 4].xyz, frac_last);
 		vec3 u[3];
 		vec3 e;
+		vec3 lq;
 		for (int j = 0; j < 3; j++) {
 			vec3 ax = mix(capsules[base + 1 + j].xyz, capsules[base + 5 + j].xyz, frac);
 			float h = length(ax);
 			u[j] = h > 1e-6 ? ax / h : vec3(0.0);
 			e[j] = h + thickness;
+			vec3 ax0 = mix(capsules[base + 1 + j].xyz, capsules[base + 5 + j].xyz, frac_last);
+			float h0 = length(ax0);
+			lq[j] = h0 > 1e-6 ? dot(dq, ax0) / h0 : 0.0;
 		}
 		vec3 d = p - c.xyz;
 		vec3 lp = vec3(dot(d, u[0]), dot(d, u[1]), dot(d, u[2]));
 		if (any(greaterThanEqual(abs(lp), e))) {
 			continue;
 		}
-		vec3 dq = prev_p - c.xyz;
-		vec3 lq = vec3(dot(dq, u[0]), dot(dq, u[1]), dot(dq, u[2]));
 		int axis = 0;
 		float side = 1.0;
 		if (any(greaterThanEqual(abs(lq), e))) {
@@ -304,14 +354,93 @@ void project_boxes(inout vec3 p, vec3 prev_p, float frac) {
 			side = lp[axis] < 0.0 ? -1.0 : 1.0;
 		}
 		lp[axis] = side * e[axis];
-		vec3 n = u[axis] * side;
-		p = c.xyz + u[0] * lp.x + u[1] * lp.y + u[2] * lp.z;
 		// Friction: bleed off tangential motion against the face.
-		vec3 v = p - prev_p;
-		vec3 vt = v - n * dot(v, n);
-		p -= vt * limits.z;
+		vec3 slide = lp - lq;
+		slide[axis] = 0.0;
+		lp -= slide * limits.z;
+		p = c.xyz + u[0] * lp.x + u[1] * lp.y + u[2] * lp.z;
 	}
 }
+
+// Whether c is over the face a, b, d (counter-clockwise around n), give or take slack.
+bool over_face(vec3 c, vec3 a, vec3 b, vec3 d, vec3 n, float slack) {
+	vec3 ab = b - a;
+	vec3 bd = d - b;
+	vec3 da = a - d;
+	return dot(cross(n, ab), c - a) >= -slack * length(ab) &&
+			dot(cross(n, bd), c - b) >= -slack * length(bd) &&
+			dot(cross(n, da), c - d) >= -slack * length(da);
+}
+
+// Keeps p off the front of the world's faces. Its path this substep is taken
+// in each body's own space, so a wall that rushes by with the cabin it's in
+// is as still as the ship's. Only a path that starts in front of a face is
+// stopped: a particle that is behind one after all may come back out, and
+// behind the other side of a wall it isn't held.
+vec3 project_world(vec3 p, vec3 prev_p, float frac, float frac_last, float friction) {
+	float thickness = gravity.w;
+	int bodies = int(self_params.w);
+	// The second round is for corners: one face may push the particle back through another.
+	for (int turn = 0; turn < 2; turn++) {
+		bool touched = false;
+		for (int k = 0; k < bodies * 8; k += 8) {
+			mat3 axes = mat3(mix(world[k + 1].xyz, world[k + 5].xyz, frac), mix(world[k + 2].xyz, world[k + 6].xyz, frac),
+					mix(world[k + 3].xyz, world[k + 7].xyz, frac));
+			mat3 axes0 = mat3(mix(world[k + 1].xyz, world[k + 5].xyz, frac_last), mix(world[k + 2].xyz, world[k + 6].xyz, frac_last),
+					mix(world[k + 3].xyz, world[k + 7].xyz, frac_last));
+			vec3 origin = mix(world[k].xyz, world[k + 4].xyz, frac);
+			// (vector * matrix: onto the matrix's columns, the body's axes.)
+			vec3 lp = (p - origin) * axes;
+			vec3 lq = (prev_p - mix(world[k].xyz, world[k + 4].xyz, frac_last)) * axes0;
+			vec3 open = vec3(world[k + 1].w, world[k + 2].w, world[k + 3].w);
+			bool two_sided = world[k + 5].w > 0.5;
+			vec3 normal = vec3(0.0);
+			int first = WORLD_FACES + int(world[k].w) * 3;
+			int end = first + int(world[k + 4].w) * 3;
+			for (int f = first; f < end; f += 3) {
+				vec3 a = world[f].xyz;
+				vec3 b = world[f + 1].xyz;
+				vec3 d = world[f + 2].xyz;
+				vec3 n = cross(b - a, d - a);
+				float area = length(n);
+				if (area < 1e-10) {
+					continue;
+				}
+				n /= area;
+				float side = two_sided && dot(open - a, n) < 0.0 ? -1.0 : 1.0;
+				float now = dot(lp - a, n) * side;
+				float was = dot(lq - a, n) * side;
+				if (now >= thickness || was < -0.5 * thickness) {
+					continue;
+				}
+				// Where it met the face: on its way through, or right under where it is.
+				vec3 at = now < 0.0 && was > now ? mix(lq, lp, clamp(was / (was - now), 0.0, 1.0)) : lp;
+				if (!over_face(at, a, b, d, n, 0.5 * thickness)) {
+					continue;
+				}
+				normal = n * side;
+				lp += normal * (thickness - now);
+			}
+			if (dot(normal, normal) < 0.5) {
+				continue;
+			}
+			if (turn == 0) {
+				vec3 slide = lp - lq;
+				lp -= (slide - normal * dot(slide, normal)) * friction;
+			}
+			p = origin + axes * lp;
+			touched = true;
+		}
+		if (!touched) {
+			break;
+		}
+	}
+	return p;
+}
+
+// How much further than its tether a particle may be held by the world (m): caught behind a corner, the cloth comes
+// through rather than stretch.
+#define WORLD_GIVE 0.35
 
 void main() {
 	uint i = gl_GlobalInvocationID.x;
@@ -431,9 +560,11 @@ void main() {
 	}
 
 	if (mode == MODE_SKIN) {
-		target_prev[i] = target[i];
+		target_prev[i] = vec4(carried(target[i].xyz), 0.0);
 		target[i] = vec4(skin(i), 0.0);
 		target_normal[i] = vec4(skin_normal(i), 0.0);
+		pos[i].xyz = carried(pos[i].xyz);
+		prev[i].xyz = carried(prev[i].xyz);
 		return;
 	}
 
@@ -443,6 +574,11 @@ void main() {
 		target[i] = tt;
 		target_normal[i] = vec4(skin_normal(i), 0.0);
 		target_prev[i] = tt;
+		uint anchor = floatBitsToUint(tethers[i].x);
+		if (rest[i].w > 0.0 && anchor != 0xffffffffu) {
+			// Where the pose reaches into a floor or a wall: as if it had come there from the shoulder.
+			tt.xyz = project_world(tt.xyz, skin(anchor), 1.0, 1.0, 0.0);
+		}
 		pos[i] = vec4(tt.xyz, rest[i].w > 0.0 ? 1.0 : 0.0);
 		prev[i] = tt;
 		return;
@@ -480,8 +616,8 @@ void main() {
 		if (dl > limit) {
 			dv *= limit / dl;
 		}
-		vec3 t_last = mix(target_prev[i].xyz, target[i].xyz, max(pass.frac - 1.0 / float(max(counts.z, 1)), 0.0));
-		float v_n = dot(n, (p.xyz - prev[i].xyz) - (t - t_last)) / step.x;
+		vec3 t_last = mix(target_prev[i].xyz, target[i].xyz, last_frac());
+		float v_n = dot(n, kept_path(p.xyz, prev[i].xyz) - (t - t_last)) / step.x;
 		dv -= n * v_n * min(2.0 * air.w * abs(vn) * AERO_SCALE * step.x, 1.0); // (at most stops it: stable in a gale)
 		self_delta[i] = vec4(dv, 0.0);
 		return;
@@ -497,9 +633,9 @@ void main() {
 		// Damping acts on the motion relative to the animated garment, not
 		// the world: running doesn't blow the cloth back like a headwind,
 		// swings and jiggle still settle.
-		vec3 t_last = mix(target_prev[i].xyz, target[i].xyz, max(pass.frac - 1.0 / float(max(counts.z, 1)), 0.0));
+		vec3 t_last = mix(target_prev[i].xyz, target[i].xyz, last_frac());
 		vec3 v_anim = t - t_last;
-		vec3 v = v_anim + ((p.xyz - prev[i].xyz) - v_anim) * step.y;
+		vec3 v = v_anim + (kept_path(p.xyz, prev[i].xyz) - v_anim) * step.y;
 		prev[i] = vec4(p.xyz, 0.0);
 		vec3 np = p.xyz + v + gravity.xyz * step.x * step.x;
 		if (counts.w != 0) {
@@ -517,11 +653,11 @@ void main() {
 		vec3 q = p.xyz;
 		vec2 te = tethers[i];
 		uint anchor = floatBitsToUint(te.x);
+		float allowed = te.y * limits.x;
 		if (anchor != 0xffffffffu) {
 			vec3 ap = pos[anchor].xyz;
 			vec3 d = q - ap;
 			float len = length(d);
-			float allowed = te.y * limits.x;
 			if (len > allowed) {
 				q = mix(q, ap + d * (allowed / len), limits.y);
 			}
@@ -541,8 +677,14 @@ void main() {
 		// Body collision last: where a limb moves further than the painted
 		// max distance allows (a leg swinging through a skirt), the cloth goes
 		// past the limit rather than letting the limb show through.
-		project_capsules(q, prev[i].xyz, pass.frac);
-		project_boxes(q, prev[i].xyz, pass.frac);
+		project_capsules(q, prev[i].xyz, pass.frac, last_frac());
+		project_boxes(q, prev[i].xyz, pass.frac, last_frac());
+		if (self_params.w > 0.0) {
+			vec3 held = project_world(q, prev[i].xyz, pass.frac, last_frac(), limits.z);
+			if (anchor == 0xffffffffu || distance(held, pos[anchor].xyz) < allowed + WORLD_GIVE) {
+				q = held;
+			}
+		}
 		pos[i].xyz = q;
 		return;
 	}

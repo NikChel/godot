@@ -31,6 +31,7 @@
 #pragma once
 
 #include "skinned_cloth_solver.h"
+#include "skinned_cloth_world.h"
 
 #include "scene/3d/node_3d.h"
 #include "scene/resources/material.h"
@@ -93,6 +94,12 @@ class PhysXSkinnedCloth3D : public Node3D {
 		float radius_b = 0.0f;
 	};
 	Vector<ScriptCapsule> script_capsules;
+	// The floor, walls and crates around, gathered and placed by the script (gather_world, place_world).
+	uint32_t world_mask = 0;
+	uint32_t item_mask = 0;
+	float item_size = 0.25f;
+	SkinnedClothWorld world;
+	Transform3D pending_carry; // carry() since the last step
 	bool simulating = true;
 
 	SkinnedClothSolver *solver = nullptr;
@@ -169,6 +176,7 @@ private:
 	void _place_capture(Skeleton3D *p_skeleton);
 	void _late_step();
 	void _advance(double p_delta);
+	void _carry_colliders();
 	void _on_skeleton_updated();
 	void _connect_skeleton(Skeleton3D *p_skeleton);
 	void _disconnect_skeleton();
@@ -261,6 +269,17 @@ public:
 	void set_physical_bone_skip(const PackedStringArray &p_bones);
 	PackedStringArray get_physical_bone_skip() const { return physical_bone_skip; }
 	void set_body_capsules(const Array &p_capsules);
+	void set_world_mask(uint32_t p_mask);
+	uint32_t get_world_mask() const { return world_mask; }
+	void set_item_mask(uint32_t p_mask) { item_mask = p_mask; }
+	uint32_t get_item_mask() const { return item_mask; }
+	void set_item_size(float p_size) { item_size = MAX(p_size, 0.0f); }
+	float get_item_size() const { return item_size; }
+	void gather_world(const Vector3 &p_center, float p_radius, const Vector3 &p_open, const Transform3D &p_frame);
+	void place_world(float p_fraction, const Transform3D &p_frame);
+	void mirror_world(PhysXSkinnedCloth3D *p_of, const Transform3D &p_mirror);
+	PackedVector3Array get_world_faces() const { return world.get_faces(); }
+	void carry(const Transform3D &p_motion);
 	void set_simulating(bool p_simulating);
 	bool is_simulating() const { return simulating; }
 

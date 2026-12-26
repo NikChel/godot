@@ -56,6 +56,9 @@ public:
 	// shader's BOX_BASE): 32 floats each -- previous frame (center, then the
 	// three half-axes, each scaled to its half extent), then this frame's.
 	static constexpr int MAX_BOXES = 32;
+	// The world around (SkinnedClothWorld): 32 floats per body, then from the shader's WORLD_FACES 12 per face.
+	static constexpr int MAX_WORLD_BODIES = 32;
+	static constexpr int MAX_WORLD_FACES = 256;
 
 	// The compute shader is made once, not per solver (= per cloth build): glslang's compile and the driver's shader
 	// creation took ~25 ms a build. The SPIR-V is shared; on the main device so are the shader and pipeline, freed by
@@ -66,7 +69,7 @@ public:
 	RID buf_pos, buf_prev, buf_constraints, buf_tethers, buf_capsules, buf_adj_offsets, buf_adj_pairs;
 	RID tex_pos, tex_nrm;
 	RID buf_rest_normal, buf_target_normal;
-	RID buf_cell_head, buf_cell_next, buf_self_delta;
+	RID buf_cell_head, buf_cell_next, buf_self_delta, buf_world;
 	int hash_size = 1; // self-collision hash table, power of two
 	RID uniform_set;
 
@@ -76,12 +79,15 @@ public:
 	int tex_height = 0;
 	Vector<int> batch_offsets; // constraint colour batches: [start0, start1, ..., total]
 	bool needs_reset = true;
+	float last_dt = 0.0f; // the last step's substep (s): what the particles' velocities are kept in
+	uint32_t world_revision = 0; // which faces buf_world holds
 
 	void rt_compile(Ref<SkinnedClothSolverGPU> p_self);
 	void rt_build(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_rest, PackedFloat32Array p_rest_normals, PackedInt32Array p_skin_idx, PackedFloat32Array p_skin_w,
 			PackedFloat32Array p_constraints, PackedInt32Array p_batch_offsets, PackedFloat32Array p_tethers,
 			PackedInt32Array p_adj_offsets, PackedInt32Array p_adj_pairs, int p_bone_count);
-	void rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_params, int p_substeps);
+	void rt_step(Ref<SkinnedClothSolverGPU> p_self, PackedFloat32Array p_bones, PackedFloat32Array p_capsules, PackedFloat32Array p_boxes, PackedFloat32Array p_world_bodies,
+			PackedFloat32Array p_world_faces, uint32_t p_world_revision, PackedFloat32Array p_params, int p_substeps);
 	void rt_reset(Ref<SkinnedClothSolverGPU> p_self);
 	void rt_free_buffers();
 	void rt_free(Ref<SkinnedClothSolverGPU> p_self);
@@ -111,6 +117,17 @@ public:
 		float self_collision_thickness = 0.0f; // > 0: particles keep this far apart (self collision)
 		float backstop = 0.02f; // how far (m) the cloth may sink inward past its animated position; < 0 = off
 		Transform3D output_xform; // world -> the space the output textures are written in
+		// The motion of the moving system the character is in since the last step (world space): the cloth's whole
+		// state from that step is moved by it first.
+		Transform3D carry;
+	};
+	// The world the cloth rests on (see SkinnedClothWorld): 32 floats per body -- last frame's pose (origin, then the
+	// axes x, y, z, each a vec4), then this frame's, the w's as the shader's World buffer has them -- and 12 per face.
+	// The faces are uploaded only when their revision (never 0) changes.
+	struct World {
+		PackedFloat32Array bodies;
+		PackedFloat32Array faces;
+		uint32_t revision = 0;
 	};
 
 	bool is_available() const { return gpu.is_valid() && gpu->rd != nullptr; }
@@ -128,7 +145,7 @@ public:
 	// rb) then this frame's -- world space, blended across the substeps.
 	// p_boxes: 32 floats per box -- previous frame (center.xyz, active (1 / 0),
 	// then the half-axes x, y, z, each a vec4 with w unused), then this frame's.
-	void step(const PackedFloat32Array &p_bones, const PackedFloat32Array &p_capsules, const PackedFloat32Array &p_boxes, double p_delta, int p_substeps, const Settings &p_settings);
+	void step(const PackedFloat32Array &p_bones, const PackedFloat32Array &p_capsules, const PackedFloat32Array &p_boxes, const World &p_world, double p_delta, int p_substeps, const Settings &p_settings);
 	void reset();
 
 	RID get_position_texture_rd_rid() const;

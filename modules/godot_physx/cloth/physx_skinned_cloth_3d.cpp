@@ -30,6 +30,7 @@
 
 #include "physx_skinned_cloth_3d.h"
 
+#include "../godot_physx_server_3d.h"
 #include "cloth_wind.h"
 
 #include "core/config/engine.h"
@@ -214,6 +215,17 @@ void PhysXSkinnedCloth3D::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("set_physical_bone_skip", "bones"), &PhysXSkinnedCloth3D::set_physical_bone_skip);
 	ClassDB::bind_method(D_METHOD("get_physical_bone_skip"), &PhysXSkinnedCloth3D::get_physical_bone_skip);
 	ClassDB::bind_method(D_METHOD("set_body_capsules", "capsules"), &PhysXSkinnedCloth3D::set_body_capsules);
+	ClassDB::bind_method(D_METHOD("set_world_mask", "mask"), &PhysXSkinnedCloth3D::set_world_mask);
+	ClassDB::bind_method(D_METHOD("get_world_mask"), &PhysXSkinnedCloth3D::get_world_mask);
+	ClassDB::bind_method(D_METHOD("set_item_mask", "mask"), &PhysXSkinnedCloth3D::set_item_mask);
+	ClassDB::bind_method(D_METHOD("get_item_mask"), &PhysXSkinnedCloth3D::get_item_mask);
+	ClassDB::bind_method(D_METHOD("set_item_size", "size"), &PhysXSkinnedCloth3D::set_item_size);
+	ClassDB::bind_method(D_METHOD("get_item_size"), &PhysXSkinnedCloth3D::get_item_size);
+	ClassDB::bind_method(D_METHOD("gather_world", "center", "radius", "open", "frame"), &PhysXSkinnedCloth3D::gather_world, DEFVAL(Transform3D()));
+	ClassDB::bind_method(D_METHOD("place_world", "fraction", "frame"), &PhysXSkinnedCloth3D::place_world, DEFVAL(Transform3D()));
+	ClassDB::bind_method(D_METHOD("mirror_world", "of", "mirror"), &PhysXSkinnedCloth3D::mirror_world);
+	ClassDB::bind_method(D_METHOD("get_world_faces"), &PhysXSkinnedCloth3D::get_world_faces);
+	ClassDB::bind_method(D_METHOD("carry", "motion"), &PhysXSkinnedCloth3D::carry);
 	ClassDB::bind_method(D_METHOD("set_collision_radius_scale", "scale"), &PhysXSkinnedCloth3D::set_collision_radius_scale);
 	ClassDB::bind_method(D_METHOD("get_collision_radius_scale"), &PhysXSkinnedCloth3D::get_collision_radius_scale);
 	ClassDB::bind_method(D_METHOD("set_simulating", "simulating"), &PhysXSkinnedCloth3D::set_simulating);
@@ -248,6 +260,9 @@ void PhysXSkinnedCloth3D::_bind_methods() {
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "collision_radius_scale", PROPERTY_HINT_RANGE, "0.1,3,0.01"), "set_collision_radius_scale", "get_collision_radius_scale");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "backstop", PROPERTY_HINT_RANGE, "-0.01,0.2,0.001,suffix:m"), "set_backstop", "get_backstop");
 	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "animation_drive", PROPERTY_HINT_RANGE, "0,1,0.01"), "set_animation_drive", "get_animation_drive");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "world_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_world_mask", "get_world_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "item_mask", PROPERTY_HINT_LAYERS_3D_PHYSICS), "set_item_mask", "get_item_mask");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "item_size", PROPERTY_HINT_RANGE, "0,2,0.01,or_greater,suffix:m"), "set_item_size", "get_item_size");
 	ADD_GROUP("Wind", "wind_");
 	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "wind_enabled"), "set_wind_enabled", "is_wind_enabled");
 	ADD_PROPERTY(PropertyInfo(Variant::NODE_PATH, "wind_area", PROPERTY_HINT_NODE_PATH_VALID_TYPES, "Area3D"), "set_wind_area", "get_wind_area");
@@ -1215,11 +1230,34 @@ void PhysXSkinnedCloth3D::_pack_colliders() {
 	}
 }
 
+// Last frame's colliders, moved along with the system the character is in (see carry()).
+void PhysXSkinnedCloth3D::_carry_colliders() {
+	if (pending_carry == Transform3D()) {
+		return;
+	}
+	auto move = [](float *r_v, const Vector3 &p_to) {
+		r_v[0] = p_to.x;
+		r_v[1] = p_to.y;
+		r_v[2] = p_to.z;
+	};
+	float *cw = prev_capsules.ptrw();
+	for (int i = 0; i + 4 <= prev_capsules.size(); i += 4) {
+		move(cw + i, pending_carry.xform(Vector3(cw[i], cw[i + 1], cw[i + 2])));
+	}
+	float *bw = prev_boxes.ptrw();
+	for (int i = 0; i + 4 <= prev_boxes.size(); i += 4) {
+		// A box: its center, then its three half-axes.
+		const Vector3 v(bw[i], bw[i + 1], bw[i + 2]);
+		move(bw + i, i % 16 == 0 ? pending_carry.xform(v) : pending_carry.basis.xform(v));
+	}
+}
+
 void PhysXSkinnedCloth3D::_advance(double p_delta) {
 	MeshInstance3D *source = ObjectDB::get_instance<MeshInstance3D>(source_id);
 	if (source == nullptr || solver == nullptr || !has_capture) {
 		return;
 	}
+	_carry_colliders();
 	PackedFloat32Array capsule_data;
 	PackedFloat32Array box_data;
 	// The body's colliders only with collide_with_body (see _pack_colliders); the script's capsules always.
@@ -1266,7 +1304,9 @@ void PhysXSkinnedCloth3D::_advance(double p_delta) {
 	s.lift = lift;
 	s.self_collision_thickness = self_collision ? self_collision_thickness : 0.0f;
 	s.output_xform = source->get_global_transform_interpolated().affine_inverse(); // (as drawn — matches the capture)
-	solver->step(captured_bones, capsule_data, box_data, p_delta, substeps, s);
+	s.carry = pending_carry;
+	solver->step(captured_bones, capsule_data, box_data, world.pack(pending_carry), p_delta, substeps, s);
+	pending_carry = Transform3D();
 
 	MeshInstance3D *ri = ObjectDB::get_instance<MeshInstance3D>(render_instance_id);
 	if (ri != nullptr && ri->get_transform() != source->get_transform()) {
@@ -1378,6 +1418,50 @@ void PhysXSkinnedCloth3D::rebuild() {
 void PhysXSkinnedCloth3D::reset() {
 	if (solver != nullptr) {
 		solver->reset();
+	}
+	// The colliders start over too: swept from where they were before a teleport, they would tear through the cloth.
+	prev_capsules.clear();
+	prev_boxes.clear();
+	world.forget_motion();
+	pending_carry = Transform3D();
+}
+
+void PhysXSkinnedCloth3D::set_world_mask(uint32_t p_mask) {
+	world_mask = p_mask;
+	if (world_mask == 0) {
+		world.clear();
+	}
+}
+
+void PhysXSkinnedCloth3D::gather_world(const Vector3 &p_center, float p_radius, const Vector3 &p_open, const Transform3D &p_frame) {
+	ERR_FAIL_COND(!is_inside_tree());
+	ERR_FAIL_COND_MSG(!GodotPhysXServer3D::can_touch_scene(), "PhysXSkinnedCloth3D: gather_world() reads the physics space, so call it in _physics_process().");
+	SkinnedClothWorld::Query q;
+	q.space = get_world_3d()->get_space();
+	q.center = p_center;
+	q.radius = p_radius;
+	q.open = p_open;
+	q.mask = world_mask;
+	q.item_mask = item_mask;
+	q.item_size = item_size;
+	q.frame = p_frame;
+	world.gather(q);
+}
+
+void PhysXSkinnedCloth3D::place_world(float p_fraction, const Transform3D &p_frame) {
+	world.place(p_fraction, p_frame);
+}
+
+void PhysXSkinnedCloth3D::mirror_world(PhysXSkinnedCloth3D *p_of, const Transform3D &p_mirror) {
+	ERR_FAIL_NULL(p_of);
+	ERR_FAIL_COND(p_of == this);
+	world.mirror(p_of->world, p_mirror);
+}
+
+void PhysXSkinnedCloth3D::carry(const Transform3D &p_motion) {
+	ERR_FAIL_COND(!p_motion.is_finite());
+	if (built) { // (a cloth not built yet starts on the pose where it finds it)
+		pending_carry = p_motion * pending_carry;
 	}
 }
 
