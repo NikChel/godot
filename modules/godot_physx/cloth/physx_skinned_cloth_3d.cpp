@@ -947,11 +947,13 @@ void PhysXSkinnedCloth3D::_try_build() {
 		batch_offsets.set(colors, write);
 	}
 
-	// Tethers: each free particle to its nearest pinned particle.
+	// Tethers: each free particle to its nearest pinned particle; each pinned one names the one in the middle of them all.
 	LocalVector<int> pinned;
+	Vector3 pinned_sum;
 	for (int p = 0; p < n; p++) {
 		if (particle_max[p] <= 0.0f) {
 			pinned.push_back(p);
+			pinned_sum += particle_pos(p);
 		}
 	}
 	PackedFloat32Array tethers;
@@ -959,18 +961,17 @@ void PhysXSkinnedCloth3D::_try_build() {
 	for (int p = 0; p < n; p++) {
 		uint32_t anchor = 0xffffffffu;
 		float best = 1e30f;
-		if (particle_max[p] > 0.0f) {
-			const Vector3 pp = particle_pos(p);
-			for (int q : pinned) {
-				const float d = pp.distance_squared_to(particle_pos(q));
-				if (d < best) {
-					best = d;
-					anchor = (uint32_t)q;
-				}
+		const bool hangs = particle_max[p] > 0.0f;
+		const Vector3 pp = hangs ? particle_pos(p) : pinned_sum / (real_t)pinned.size();
+		for (int q : pinned) {
+			const float d = pp.distance_squared_to(particle_pos(q));
+			if (d < best) {
+				best = d;
+				anchor = (uint32_t)q;
 			}
 		}
 		tethers.set(p * 2 + 0, bits_as_float(anchor));
-		tethers.set(p * 2 + 1, anchor == 0xffffffffu ? 0.0f : Math::sqrt(best));
+		tethers.set(p * 2 + 1, !hangs || anchor == 0xffffffffu ? 0.0f : Math::sqrt(best));
 	}
 
 	// Triangle adjacency for normals: each particle's incident triangles as

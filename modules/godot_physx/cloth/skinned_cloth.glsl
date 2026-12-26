@@ -120,7 +120,7 @@ layout(set = 0, binding = 9, std430) restrict readonly buffer Constraints {
 	vec4 constraints[]; // x,y particle indices (as float bits), z rest length, w stiffness 0..1
 };
 layout(set = 0, binding = 10, std430) restrict readonly buffer Tethers {
-	vec2 tethers[]; // x anchor particle (float bits; ~0 = none), y rest distance
+	vec2 tethers[]; // x anchor particle (float bits; ~0 = none), y rest distance; a pinned particle's x: the one in the middle of all the pinned
 };
 layout(set = 0, binding = 11, std430) restrict readonly buffer Capsules {
 	vec4 capsules[]; // per capsule: previous frame (a.xyz, ra), (b.xyz, rb), then this frame's;
@@ -372,12 +372,49 @@ bool over_face(vec3 c, vec3 a, vec3 b, vec3 d, vec3 n, float slack) {
 			dot(cross(n, da), c - d) >= -slack * length(da);
 }
 
+// How deep in a wall the shoulders can be (m); deeper, they are beyond it.
+#define WALL_DEPTH 0.35
+
+// Which way the face looks (body space) that c, a point the cloth hangs from, went in through on its way from open; 0: it is
+// in none.
+vec3 entered(vec3 c, vec3 open, bool two_sided, int first, int end) {
+	float thickness = gravity.w;
+	for (int f = first; f < end; f += 3) {
+		vec3 a = world[f].xyz;
+		vec3 b = world[f + 1].xyz;
+		vec3 d = world[f + 2].xyz;
+		vec3 n = cross(b - a, d - a);
+		float area = length(n);
+		if (area < 1e-10) {
+			continue;
+		}
+		n /= area;
+		float from = dot(open - a, n);
+		float side = two_sided && from < 0.0 ? -1.0 : 1.0;
+		from *= side;
+		float to = dot(c - a, n) * side;
+		if (from <= thickness || to >= thickness || to < -WALL_DEPTH) {
+			continue;
+		}
+		if (over_face(to < 0.0 ? mix(open, c, from / (from - to)) : c, a, b, d, n, thickness)) {
+			return n * side;
+		}
+	}
+	return vec3(0.0);
+}
+
 // Keeps p off the front of the world's faces. Its path this substep is taken
 // in each body's own space, so a wall that rushes by with the cabin it's in
 // is as still as the ship's. Only a path that starts in front of a face is
 // stopped: a particle that is behind one after all may come back out, and
 // behind the other side of a wall it isn't held.
-vec3 project_world(vec3 p, vec3 prev_p, float frac, float frac_last, float friction) {
+// A character's back is wider than what stops it at a wall: standing against
+// one, its shoulders are in it. The cloth can't be in front of the wall then
+// without being pulled through the body. So where anchor_p, what the particle
+// hangs from, or middle_p, the middle of all the cloth hangs from, is in a
+// wall, that wall holds the particle no further out than pose_p, its place in
+// the pose. (hung: whether it hangs from anything.)
+vec3 project_world(vec3 p, vec3 prev_p, vec3 pose_p, bool hung, vec3 anchor_p, vec3 middle_p, float frac, float frac_last, float friction) {
 	float thickness = gravity.w;
 	int bodies = int(self_params.w);
 	// The second round is for corners: one face may push the particle back through another.
@@ -395,6 +432,9 @@ vec3 project_world(vec3 p, vec3 prev_p, float frac, float frac_last, float frict
 			vec3 open = vec3(world[k + 1].w, world[k + 2].w, world[k + 3].w);
 			bool two_sided = world[k + 5].w > 0.5;
 			vec3 normal = vec3(0.0);
+			vec3 way_in = vec3(0.0); // see entered(); looked for once a face is near
+			vec3 lt = (pose_p - origin) * axes;
+			bool looked = !hung;
 			int first = WORLD_FACES + int(world[k].w) * 3;
 			int end = first + int(world[k + 4].w) * 3;
 			for (int f = first; f < end; f += 3) {
@@ -410,6 +450,27 @@ vec3 project_world(vec3 p, vec3 prev_p, float frac, float frac_last, float frict
 				float side = two_sided && dot(open - a, n) < 0.0 ? -1.0 : 1.0;
 				float now = dot(lp - a, n) * side;
 				float was = dot(lq - a, n) * side;
+				if (now >= thickness || was < -0.5 * thickness - WALL_DEPTH) {
+					continue;
+				}
+				if (!looked) {
+					looked = true;
+					vec3 la = (anchor_p - origin) * axes;
+					way_in = entered(la, open, two_sided, first, end);
+					if (way_in == vec3(0.0)) {
+						way_in = entered((middle_p - origin) * axes, open, two_sided, first, end);
+					}
+					lt = dot(la, way_in) < dot(lt, way_in) ? la : lt;
+				}
+				float along = dot(way_in, n) * side;
+				if (along < -0.7) {
+					continue; // the far side of the wall it is in
+				}
+				if (along > 0.7) {
+					float give = clamp(thickness - dot(lt - a, n) * side, 0.0, WALL_DEPTH);
+					now += give;
+					was += give;
+				}
 				if (now >= thickness || was < -0.5 * thickness) {
 					continue;
 				}
@@ -577,7 +638,8 @@ void main() {
 		uint anchor = floatBitsToUint(tethers[i].x);
 		if (rest[i].w > 0.0 && anchor != 0xffffffffu) {
 			// Where the pose reaches into a floor or a wall: as if it had come there from the shoulder.
-			tt.xyz = project_world(tt.xyz, skin(anchor), 1.0, 1.0, 0.0);
+			vec3 ap = skin(anchor);
+			tt.xyz = project_world(tt.xyz, ap, tt.xyz, true, ap, skin(floatBitsToUint(tethers[anchor].x)), 1.0, 1.0, 0.0);
 		}
 		pos[i] = vec4(tt.xyz, rest[i].w > 0.0 ? 1.0 : 0.0);
 		prev[i] = tt;
@@ -680,8 +742,11 @@ void main() {
 		project_capsules(q, prev[i].xyz, pass.frac, last_frac());
 		project_boxes(q, prev[i].xyz, pass.frac, last_frac());
 		if (self_params.w > 0.0) {
-			vec3 held = project_world(q, prev[i].xyz, pass.frac, last_frac(), limits.z);
-			if (anchor == 0xffffffffu || distance(held, pos[anchor].xyz) < allowed + WORLD_GIVE) {
+			bool hung = anchor != 0xffffffffu;
+			vec3 ap = hung ? pos[anchor].xyz : q;
+			vec3 mp = hung ? pos[floatBitsToUint(tethers[anchor].x)].xyz : q;
+			vec3 held = project_world(q, prev[i].xyz, t, hung, ap, mp, pass.frac, last_frac(), limits.z);
+			if (!hung || distance(held, ap) < allowed + WORLD_GIVE) {
 				q = held;
 			}
 		}
