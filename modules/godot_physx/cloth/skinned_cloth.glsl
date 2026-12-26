@@ -414,6 +414,8 @@ vec3 entered(vec3 c, vec3 open, bool two_sided, int first, int end) {
 // hangs from, or middle_p, the middle of all the cloth hangs from, is in a
 // wall, that wall holds the particle no further out than pose_p, its place in
 // the pose. (hung: whether it hangs from anything.)
+// The far side of a thin wall doesn't hold what came through the wall, be it
+// the shoulders or the particle itself: it would never let the cloth back.
 vec3 project_world(vec3 p, vec3 prev_p, vec3 pose_p, bool hung, vec3 anchor_p, vec3 middle_p, float frac, float frac_last, float friction) {
 	float thickness = gravity.w;
 	int bodies = int(self_params.w);
@@ -433,6 +435,7 @@ vec3 project_world(vec3 p, vec3 prev_p, vec3 pose_p, bool hung, vec3 anchor_p, v
 			bool two_sided = world[k + 5].w > 0.5;
 			vec3 normal = vec3(0.0);
 			vec3 way_in = vec3(0.0); // see entered(); looked for once a face is near
+			vec3 through = vec3(0.0); // the same for the particle itself
 			vec3 lt = (pose_p - origin) * axes;
 			bool looked = !hung;
 			int first = WORLD_FACES + int(world[k].w) * 3;
@@ -460,10 +463,13 @@ vec3 project_world(vec3 p, vec3 prev_p, vec3 pose_p, bool hung, vec3 anchor_p, v
 					if (way_in == vec3(0.0)) {
 						way_in = entered((middle_p - origin) * axes, open, two_sided, first, end);
 					}
+					if (way_in == vec3(0.0)) {
+						through = entered(lq, open, two_sided, first, end);
+					}
 					lt = dot(la, way_in) < dot(lt, way_in) ? la : lt;
 				}
 				float along = dot(way_in, n) * side;
-				if (along < -0.7) {
+				if (along < -0.7 || dot(through, n) * side < -0.7) {
 					continue; // the far side of the wall it is in
 				}
 				if (along > 0.7) {
