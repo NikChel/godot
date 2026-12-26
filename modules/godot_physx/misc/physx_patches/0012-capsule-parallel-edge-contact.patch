@@ -1,0 +1,246 @@
+Fix false deep contacts of a capsule that is parallel to an edge.
+
+The PCM contact code intersects the capsule's segment with every edge of the
+touched triangle or polygon. When the two are parallel (seen along the contact
+normal: an upright capsule and a vertical edge of a mesh), the intersection is
+rounding noise divided by rounding noise and nothing checks that it lies on the
+segment. The contact lands metres away from the capsule with a penetration of
+up to its length, and the solver moves the body although nothing touches it.
+The farther the contact distance reaches (speculative CCD of a fast body), the
+more such edges get in.
+
+Parallel edges are now handled on their own: they touch along the stretch where
+they overlap, which gives its two ends as contacts, or none when the edge
+passes beside the segment. Other edges are handled as before.
+
+diff --git a/physx/source/geomutils/src/pcm/GuPCMContactCapsuleMesh.cpp b/physx/source/geomutils/src/pcm/GuPCMContactCapsuleMesh.cpp
+index c5bbc5f..334df84 100644
+--- a/physx/source/geomutils/src/pcm/GuPCMContactCapsuleMesh.cpp
++++ b/physx/source/geomutils/src/pcm/GuPCMContactCapsuleMesh.cpp
+@@ -33,6 +33,7 @@
+ #include "GuPCMContactMeshCallback.h"
+ #include "GuBarycentricCoordinates.h"
+ #include "GuBox.h"
++#include "GuPCMParallelEdges.h"
+ 
+ using namespace physx;
+ using namespace Gu;
+@@ -172,6 +173,27 @@ void Gu::PCMCapsuleVsMeshContactGeneration::generateEE(const Vec3VArg p, const V
+ {
+ 	const FloatV zero = FZero();
+ 	const Vec3V ab = V3Sub(b, a);
++	const Vec3V pq = V3Sub(q, p);
++
++	if(areEdgesParallelAlongNormal(ab, pq, normal))
++	{
++		Vec3V pointsA[2], pointsB[2];
++		FloatV dists[2];
++		const PxU32 nb = getParallelEdgeContacts(p, pq, a, ab, normal, pointsA, pointsB, dists);
++		for(PxU32 i=0; i<nb; i++)
++		{
++			const Vec3V v = V3Sub(pointsA[i], pointsB[i]);
++			if(FAllGrtr(sqInflatedRadius, V3Dot(v, v)))
++			{
++				manifoldContacts[numContacts].mLocalPointA = pointsA[i];
++				manifoldContacts[numContacts].mLocalPointB = pointsB[i];
++				manifoldContacts[numContacts].mLocalNormalPen = V4SetW(Vec4V_From_Vec3V(normal), dists[i]);
++				manifoldContacts[numContacts++].mFaceIndex = triangleIndex;
++			}
++		}
++		return;
++	}
++
+ 	const Vec3V n = V3Cross(ab, normal);
+ 	const FloatV d = V3Dot(n, a);
+ 	const FloatV np = V3Dot(n, p);
+@@ -183,7 +205,6 @@ void Gu::PCMCapsuleVsMeshContactGeneration::generateEE(const Vec3VArg p, const V
+ 		return;//If both points in the same side as the plane, no intersect points
+ 	
+ 	// if colliding edge (p3,p4) and plane are parallel return no collision
+-	const Vec3V pq = V3Sub(q, p);
+ 	const FloatV npq = V3Dot(n, pq); 
+ 	if(FAllEq(npq, zero))
+ 		return;
+@@ -242,6 +263,26 @@ void Gu::PCMCapsuleVsMeshContactGeneration::generateEEMTD(	const Vec3VArg p, con
+ {
+ 	const FloatV zero = FZero();
+ 	const Vec3V ab = V3Sub(b, a);
++	const Vec3V pq = V3Sub(q, p);
++
++	if(areEdgesParallelAlongNormal(ab, pq, normal))
++	{
++		Vec3V pointsA[2], pointsB[2];
++		FloatV dists[2];
++		const PxU32 nb = getParallelEdgeContacts(p, pq, a, ab, normal, pointsA, pointsB, dists);
++		for(PxU32 i=0; i<nb; i++)
++		{
++			if(FAllGrtr(inflatedRadius, dists[i]))
++			{
++				manifoldContacts[numContacts].mLocalPointA = pointsA[i];
++				manifoldContacts[numContacts].mLocalPointB = pointsB[i];
++				manifoldContacts[numContacts].mLocalNormalPen = V4SetW(Vec4V_From_Vec3V(normal), dists[i]);
++				manifoldContacts[numContacts++].mFaceIndex = triangleIndex;
++			}
++		}
++		return;
++	}
++
+ 	const Vec3V n = V3Cross(ab, normal);
+ 	const FloatV d = V3Dot(n, a);
+ 	const FloatV np = V3Dot(n, p);
+@@ -253,7 +294,6 @@ void Gu::PCMCapsuleVsMeshContactGeneration::generateEEMTD(	const Vec3VArg p, con
+ 		return;//If both points in the same side as the plane, no intersect points
+ 	
+ 	// if colliding edge (p3,p4) and plane are parallel return no collision
+-	const Vec3V pq = V3Sub(q, p);
+ 	const FloatV npq = V3Dot(n, pq); 
+ 	if(FAllEq(npq, zero))
+ 		return;
+@@ -750,7 +790,7 @@ bool Gu::PCMCapsuleVsMeshContactGeneration::processTriangle(const PxVec3* verts,
+ 
+ 		PxU32 numContacts = mNumContacts - previousNumContacts;
+ 
+-		PX_ASSERT(numContacts <= 2);
++		PX_ASSERT(numContacts <= 3);	// two, and one more when the last edge is parallel to the capsule (both ends of the overlap)
+ 
+ 		if(numContacts > 0)
+ 		{ 
+diff --git a/physx/source/geomutils/src/pcm/GuPCMContactGenSphereCapsule.cpp b/physx/source/geomutils/src/pcm/GuPCMContactGenSphereCapsule.cpp
+index e92828c..a9762ff 100644
+--- a/physx/source/geomutils/src/pcm/GuPCMContactGenSphereCapsule.cpp
++++ b/physx/source/geomutils/src/pcm/GuPCMContactGenSphereCapsule.cpp
+@@ -30,6 +30,7 @@
+ #include "GuPCMShapeConvex.h"
+ #include "common/PxRenderOutput.h"
+ #include "GuPCMContactGenUtil.h"
++#include "GuPCMParallelEdges.h"
+ #include "foundation/PxVecMath.h"
+ #include "foundation/PxAlloca.h"
+ #include "GuVecCapsule.h"
+@@ -315,6 +316,25 @@ static void generateEE(const Vec3VArg p, const Vec3VArg q, const Vec3VArg normal
+ 	const FloatV zero = FZero();
+ 	const FloatV expandedRatio = FLoad(0.005f);
+ 	const Vec3V ab = V3Sub(b, a);
++	const Vec3V pq = V3Sub(q, p);
++
++	if(areEdgesParallelAlongNormal(ab, pq, normal))
++	{
++		Vec3V pointsA[2], pointsB[2];
++		FloatV dists[2];
++		const PxU32 nb = getParallelEdgeContacts(p, pq, a, ab, normal, pointsA, pointsB, dists);
++		for(PxU32 i=0; i<nb; i++)
++		{
++			if(FAllGrtrOrEq(inflatedRadius, dists[i]))
++			{
++				manifoldContacts[numContacts].mLocalPointA = aToB.transformInv(pointsA[i]);
++				manifoldContacts[numContacts].mLocalPointB = pointsB[i];
++				manifoldContacts[numContacts++].mLocalNormalPen = V4SetW(Vec4V_From_Vec3V(normal), dists[i]);
++			}
++		}
++		return;
++	}
++
+ 	const Vec3V n = V3Cross(ab, normal);
+ 	const FloatV d = V3Dot(n, a);
+ 	const FloatV np = V3Dot(n, p);
+@@ -325,7 +345,6 @@ static void generateEE(const Vec3VArg p, const Vec3VArg q, const Vec3VArg normal
+ 	if(FAllGrtr(temp, zero)) return;//If both points in the same side as the plane, no intersect points
+ 		
+ 	// if colliding edge (p3,p4) and plane are parallel return no collision
+-	const Vec3V pq = V3Sub(q, p);
+ 	const FloatV npq = V3Dot(n, pq); 
+ 	if(FAllEq(npq, zero))	return;
+ 
+diff --git a/physx/source/geomutils/src/pcm/GuPCMParallelEdges.h b/physx/source/geomutils/src/pcm/GuPCMParallelEdges.h
+new file mode 100644
+index 0000000..7638e8d
+--- /dev/null
++++ b/physx/source/geomutils/src/pcm/GuPCMParallelEdges.h
+@@ -0,0 +1,87 @@
++// Contacts of a capsule segment with an edge that runs along it (both seen along the contact normal). The generic
++// edge-edge code intersects the two lines: for parallel ones it divides rounding noise by rounding noise, the
++// "intersection" lands metres away from the capsule, and its separation comes out as a deep penetration in empty space.
++
++#ifndef GU_PCM_PARALLEL_EDGES_H
++#define GU_PCM_PARALLEL_EDGES_H
++
++#include "foundation/PxVecMath.h"
++
++namespace physx
++{
++namespace Gu
++{
++	// Sine of the angle (seen along the normal) under which two edges count as parallel, and the slack of the overlap
++	// below, as a fraction of the capsule segment.
++	#define GU_PARALLEL_EDGE_EPS	1e-3f
++
++	// Are the edges ab and pq parallel when seen along the unit normal? Also true for an edge that runs along the normal.
++	PX_FORCE_INLINE bool areEdgesParallelAlongNormal(const aos::Vec3VArg ab, const aos::Vec3VArg pq, const aos::Vec3VArg normal)
++	{
++		using namespace aos;
++		const FloatV det = V3Dot(normal, V3Cross(ab, pq));
++		const FloatV scale = FMul(V3Dot(ab, ab), V3Dot(pq, pq));
++		return FAllGrtrOrEq(FMul(FLoad(GU_PARALLEL_EDGE_EPS * GU_PARALLEL_EDGE_EPS), scale), FMul(det, det)) != 0;
++	}
++
++	// Parallel edges touch along the stretch where they overlap: its two ends (one when it is a point), as points on the
++	// segment and on the edge and the distance between them along the normal. Returns the number of points; none when
++	// the edges pass beside each other.
++	PX_FORCE_INLINE PxU32 getParallelEdgeContacts(	const aos::Vec3VArg p, const aos::Vec3VArg pq, const aos::Vec3VArg a, const aos::Vec3VArg ab,
++													const aos::Vec3VArg normal, aos::Vec3V* PX_RESTRICT pointsOnSegment,
++													aos::Vec3V* PX_RESTRICT pointsOnEdge, aos::FloatV* PX_RESTRICT dists)
++	{
++		using namespace aos;
++		const FloatV zero = FZero();
++		const FloatV one = FOne();
++		const FloatV eps = FLoad(GU_PARALLEL_EDGE_EPS);
++		const FloatV sqEps = FMul(eps, eps);
++		const FloatV sqLength = V3Dot(pq, pq);
++
++		// The segment across the normal. A segment that runs along the normal touches with its end point, which the
++		// face contacts cover.
++		const Vec3V w = V3NegScaleSub(normal, V3Dot(pq, normal), pq);
++		const FloatV ww = V3Dot(w, w);
++		if(FAllGrtrOrEq(FMul(sqEps, sqLength), ww))
++			return 0;
++
++		// The edge's end points as parameters of the segment.
++		const FloatV sa = FDiv(V3Dot(V3Sub(a, p), w), ww);
++		const FloatV sab = FDiv(V3Dot(ab, w), ww);
++		const FloatV sb = FAdd(sa, sab);
++
++		const FloatV sMin = FMax(FMin(sa, sb), zero);
++		const FloatV sMax = FMin(FMax(sa, sb), one);
++		if(FAllGrtr(sMin, FAdd(sMax, eps)))
++			return 0;
++
++		// An edge that runs along the normal covers one point of the segment: its nearest end is the one that touches.
++		const bool alongNormal = FAllGrtrOrEq(eps, FAbs(sab)) != 0;
++		const FloatV nearestEnd = FSel(FIsGrtr(V3Dot(ab, normal), zero), one, zero);
++		const FloatV maxSqOffset = FMul(sqEps, sqLength);
++
++		const FloatV params[2] = { FClamp(sMin, zero, one), FClamp(sMax, zero, one) };
++		const PxU32 nbParams = !alongNormal && FAllGrtr(FSub(sMax, sMin), eps) ? 2u : 1u;
++
++		PxU32 nb = 0;
++		for(PxU32 i=0; i<nbParams; i++)
++		{
++			const FloatV t = alongNormal ? nearestEnd : FClamp(FDiv(FSub(params[i], sa), sab), zero, one);
++			const Vec3V pointA = V3ScaleAdd(pq, params[i], p);
++			const Vec3V pointB = V3ScaleAdd(ab, t, a);
++			const Vec3V v = V3Sub(pointA, pointB);
++			const FloatV dist = V3Dot(v, normal);
++			// Off the normal: the edge passes beside the segment.
++			const Vec3V offset = V3NegScaleSub(normal, dist, v);
++			if(FAllGrtr(V3Dot(offset, offset), maxSqOffset))
++				continue;
++			pointsOnSegment[nb] = pointA;
++			pointsOnEdge[nb] = pointB;
++			dists[nb++] = dist;
++		}
++		return nb;
++	}
++}
++}
++
++#endif
