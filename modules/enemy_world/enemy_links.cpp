@@ -74,6 +74,10 @@ void EnemyLinks::begin(Motion &r_m) {
 		case KIND_CLIMB:
 			r_m.duration = MAX(d.y, 0.0f) / CLIMB_SPEED + flat / walk;
 			break;
+		case KIND_LADDER:
+			r_m.climb = MAX(r_m.climb, 0.1f);
+			r_m.duration = (r_m.a.distance_to(r_m.foot) + r_m.top.distance_to(r_m.b)) / walk + r_m.foot.distance_to(r_m.top) / r_m.climb;
+			break;
 		default:
 			r_m.duration = flat / walk + Math::sqrt(2.0f * MAX(-d.y, 0.0f) / r_m.gravity);
 			break;
@@ -101,6 +105,17 @@ Vector3 EnemyLinks::at(const Motion &p_m, real_t p_t) {
 			const Vector3 top(a.x, b.y, a.z);
 			return top.lerp(b, (t - t_up) / MAX(p_m.duration - t_up, 1e-4f));
 		}
+		case KIND_LADDER: {
+			const real_t t_in = a.distance_to(p_m.foot) / MAX(p_m.walk, 0.1f);
+			const real_t t_up = p_m.foot.distance_to(p_m.top) / p_m.climb;
+			if (t < t_in) {
+				return a.lerp(p_m.foot, t / t_in);
+			}
+			if (t < t_in + t_up) {
+				return p_m.foot.lerp(p_m.top, (t - t_in) / t_up);
+			}
+			return p_m.top.lerp(b, (t - t_in - t_up) / MAX(p_m.duration - t_in - t_up, 1e-4f));
+		}
 		default: {
 			const real_t t_go = Vector2(b.x - a.x, b.z - a.z).length() / MAX(p_m.walk, 0.1f);
 			if (t < t_go) {
@@ -110,4 +125,12 @@ Vector3 EnemyLinks::at(const Motion &p_m, real_t p_t) {
 			return Vector3(b.x, MAX(a.y - 0.5f * p_m.gravity * s * s, b.y), b.z);
 		}
 	}
+}
+
+bool EnemyLinks::on_ladder(const Motion &p_m, real_t p_t) {
+	if (p_m.kind != KIND_LADDER) {
+		return false;
+	}
+	const real_t t = p_t - p_m.a.distance_to(p_m.foot) / MAX(p_m.walk, 0.1f);
+	return t >= 0.0f && t < p_m.foot.distance_to(p_m.top) / p_m.climb;
 }

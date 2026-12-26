@@ -16,6 +16,7 @@ public:
 		KIND_DROP,
 		KIND_CLIMB,
 		KIND_JUMP,
+		KIND_LADDER, // Лестница (EnemyBodies::body_climb): к низу линии, вверх по ней, на площадку; в таблице связей её нет
 	};
 
 	static constexpr real_t CLOSE_S = 2.0f;
@@ -30,6 +31,9 @@ public:
 		real_t impulse = 4.2f; // Профиль тела: толчок прыжка
 		real_t gravity = 9.8f;
 		real_t duration = 0.0f;
+		Vector3 foot; // Лестница: низ и верх линии, скорость по ней
+		Vector3 top;
+		real_t climb = CLIMB_SPEED;
 	};
 
 	void set(const PackedVector3Array &p_starts, const PackedVector3Array &p_ends, const PackedInt32Array &p_kinds);
@@ -50,6 +54,7 @@ public:
 
 	static void begin(Motion &r_m); // Время движения (прыжок, который профилю не по силам, — шагом)
 	static Vector3 at(const Motion &p_m, real_t p_t); // Точка траектории в момент p_t
+	static bool on_ladder(const Motion &p_m, real_t p_t); // Лезет по линии лестницы (не идёт к ней и не сходит)
 
 private:
 	struct Link {

@@ -739,6 +739,9 @@ void EnemyBodies::_tick_body(int p_h, Body &r_b, CharacterBody3D *p_body, uint64
 		r_b.anim.step(**r_b.rig, p_dt, r_b.view_speed); // Скорость вдоль торса прошлого тика
 	}
 	r_b.arms.step(p_dt);
+	if (_ladder_lost(r_b, p_body)) {
+		_ladder_fall(p_h, r_b, p_body, p_now); // Дальше — обычный тик: падает своей физикой
+	}
 	if (r_b.link_state == LINK_ON || r_b.link_state == LINK_LAND) {
 		_link_move(p_h, r_b, p_body, fx, p_now, p_dt);
 		return;
@@ -1760,6 +1763,7 @@ void EnemyBodies::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("body_link_log", "handle"), &EnemyBodies::body_link_log);
 	ClassDB::bind_method(D_METHOD("body_link_state", "handle"), &EnemyBodies::body_link_state);
 	ClassDB::bind_method(D_METHOD("body_portal", "handle", "end", "kind", "space"), &EnemyBodies::body_portal);
+	ClassDB::bind_method(D_METHOD("body_climb", "handle", "foot", "top", "exit", "speed"), &EnemyBodies::body_climb);
 	ClassDB::bind_method(D_METHOD("body_clear_point", "handle"), &EnemyBodies::body_clear_point);
 	ClassDB::bind_method(D_METHOD("get_portal_transits"), &EnemyBodies::get_portal_transits);
 	ClassDB::bind_static_method("EnemyBodies", D_METHOD("motion_time", "kind", "a", "b", "walk", "impulse", "gravity"), &EnemyBodies::motion_time);

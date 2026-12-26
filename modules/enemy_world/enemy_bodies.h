@@ -245,6 +245,9 @@ public:
 	static constexpr real_t DETOUR_LOOK = 60.0f;
 	static constexpr int DETOUR_MAX = 128; // Сфер преград на тело за тик, не больше
 	static constexpr real_t LAND_MAX_S = 3.0f; // После возврата тяжести ближний ярус до пола, не дольше
+	// Лестница (body_climb): ноги живого игрока на линии выше тела не больше LADDER_UP и ближе LADDER_R к ней — тело ждёт
+	static constexpr real_t LADDER_UP = 2.0f;
+	static constexpr real_t LADDER_R = 0.6f;
 	static constexpr real_t FLY_HOLD_R = 1.0f; // Летящий впереди к цели ближе (центры) — ждёт за ним
 	static constexpr real_t FLY_SEP_R = 0.9f; // Летящие ближе (центры) — расходятся
 	static constexpr real_t FLY_SEP_GAIN = 4.0f; // Скорость расхождения на метр глубины, 1/с
@@ -480,6 +483,9 @@ private:
 	bool _link_wait(int p_h, Body &r_b, CharacterBody3D *p_body, uint64_t p_now, real_t p_dt);
 	void _link_move(int p_h, Body &r_b, CharacterBody3D *p_body, const Transform3D &p_fx, uint64_t p_now, real_t p_dt);
 	void _link_release(int p_h, Body &r_b);
+	bool _ladder_lost(const Body &p_b, CharacterBody3D *p_body) const;
+	void _ladder_fall(int p_h, Body &r_b, CharacterBody3D *p_body, uint64_t p_now);
+	bool _ladder_blocked(const Body &p_b) const;
 	Transform3D _frame_xform(const Body &p_b) const;
 	Transform3D _carry(Body &r_b, CharacterBody3D *p_body);
 	static Vector3 _forward(const Body &p_b, const Transform3D &p_fx);
@@ -582,6 +588,10 @@ public:
 	// Переход через портал (spec 2026-10-23-enemy-moving-spaces §3): полёт в пространстве корабля по траектории
 	// профиля в p_end (мир, конец в момент касания), касание — пространство p_space
 	void body_portal(int p_h, const Vector3 &p_end, int p_kind, int p_space);
+	// Вверх по лестнице внутри пространства тела (точки — в его координатах): к низу линии p_foot, по ней до p_top со
+	// скоростью p_speed, шагом на площадку p_exit; в подвижном пространстве — в его осях. Сбит, без тяжести — срывается и
+	// падает (связь кончилась, LINK_NONE); игрок на линии прямо над ним — ждёт
+	void body_climb(int p_h, const Vector3 &p_foot, const Vector3 &p_top, const Vector3 &p_exit, real_t p_speed);
 	void body_clear_point(int p_h); // Снова мозг (точка пробы / портала снята)
 	int get_portal_transits() const { return portal_transits; }
 	static real_t motion_time(int p_kind, const Vector3 &p_a, const Vector3 &p_b, real_t p_walk, real_t p_impulse, real_t p_gravity); // EnemyLinks::begin
