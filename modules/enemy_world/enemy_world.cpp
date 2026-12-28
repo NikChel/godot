@@ -676,13 +676,13 @@ bool EnemyWorld::_arrived(uint32_t p_j) const {
 	return !o.has_goal || _flat(o.goal - o.pos).length() <= o.stop_dist;
 }
 
-// Пришёл к цели (у остановки): остаётся пришедшим, пока цель на месте и его не оттеснили дальше SETTLED_R.
+// Пришёл к цели (у остановки): остаётся пришедшим, пока цель на месте, — как бы далеко его ни оттеснили. Идущий, обходя,
+// толкает его перед собой метр-два; предел на этом пути снова сделал бы его встречным, который не уступает.
 void EnemyWorld::_settle(Follow &r_f, const Input &p_in) const {
-	const real_t past = _flat(p_in.goal - p_in.pos).length() - p_in.stop_dist;
-	if (past <= SETTLED_EPS) {
+	if (_flat(p_in.goal - p_in.pos).length() - p_in.stop_dist <= SETTLED_EPS) {
 		r_f.settled = true;
 		r_f.settled_goal = p_in.goal;
-	} else if (past > SETTLED_R || p_in.goal.distance_to(r_f.settled_goal) > CORNER_REACH) {
+	} else if (p_in.goal.distance_to(r_f.settled_goal) > CORNER_REACH) {
 		r_f.settled = false;
 	}
 }

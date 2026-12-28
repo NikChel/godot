@@ -79,7 +79,6 @@ public:
 	static constexpr real_t HOLD_SHOVED = 0.6f; // Стоящего у конца пути оттеснили дальше — возвращается
 	// Пришедший пропускает идущих мимо
 	static constexpr real_t SETTLED_EPS = 0.05f; // К остановке подходят, замедляясь: пришёл — чуть раньше неё
-	static constexpr real_t SETTLED_R = 1.5f; // Оттеснили от остановки дальше — уже не пришедший
 	// Проход: сетка поперёк пути уже PASSAGE_W (стены — ещё по радиусу ходока) — мимо стоящего посередине не пройти
 	static constexpr real_t PASSAGE_W = 1.3f;
 	static constexpr real_t PASSAGE_STEP = 0.35f; // Шаг замера вбок — короче разрыва сетки у стены (два радиуса ходока)
