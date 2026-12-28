@@ -33,6 +33,10 @@ void EnemyWorld::_grow(uint32_t p_size) {
 	out_backoff.resize(p_size);
 	out_ghost.resize(p_size);
 	prev_ghost.resize(p_size);
+	out_marks.resize(p_size);
+	out_press.resize(p_size);
+	prev_marks.resize(p_size);
+	prev_press.resize(p_size);
 	out_vel.resize(p_size);
 	out_heading.resize(p_size);
 	out_rank.resize(p_size);
@@ -109,6 +113,10 @@ int EnemyWorld::agent_add(const Vector3 &p_local_pos) {
 	out_backoff[h] = Vector3();
 	out_ghost[h] = 0;
 	prev_ghost[h] = 0;
+	out_marks[h] = 0;
+	out_press[h] = 0;
+	prev_marks[h] = 0;
+	prev_press[h] = 0;
 	out_vel[h] = Vector3();
 	out_heading[h] = Vector3();
 	out_rank[h] = prio[h];
@@ -295,6 +303,8 @@ void EnemyWorld::_step() {
 		prev_state[h] = out_state[h];
 		prev_link[h] = out_link[h];
 		prev_ghost[h] = out_ghost[h];
+		prev_marks[h] = out_marks[h];
+		prev_press[h] = out_press[h];
 	}
 	for (uint32_t h = 0; h < n; h++) {
 		if (alive[h]) {
@@ -307,6 +317,8 @@ void EnemyWorld::_step() {
 void EnemyWorld::_step_agent(uint32_t p_h, uint64_t p_now, real_t p_dt) {
 	const Input &in = _start(p_h, p_now);
 	Follow &f = follow[p_h];
+	out_marks[p_h] = 0;
+	out_press[p_h] = 0;
 	if (airborne[p_h]) { // На связи: ведёт тело (EnemyBodies); путь — после приземления
 		out_vel[p_h] = Vector3();
 		out_heading[p_h] = Vector3();
@@ -355,6 +367,8 @@ void EnemyWorld::_step_agent(uint32_t p_h, uint64_t p_now, real_t p_dt) {
 	out_state[p_h] = (uint8_t)f.state;
 	out_wants[p_h] = _wants_path(f, in) ? 1 : 0;
 	out_link[p_h] = f.has_path ? _corner_link(f) : -1;
+	out_marks[p_h] = (uint8_t)((f.settled ? MARK_SETTLED : 0) | (f.passage ? MARK_PASSAGE : 0) |
+			(f.state == AGENT_HOLD && !f.hold_by_end ? MARK_QUEUE : 0));
 }
 
 void EnemyWorld::_adopt_path(uint32_t p_h, Follow &r_f) {
@@ -430,6 +444,9 @@ void EnemyWorld::_yield_tick(uint32_t p_h, Follow &r_f, const Vector3 &p_pos, re
 	bool leader_yields = false;
 	bool oncoming = false;
 	int64_t oncoming_rank = std::numeric_limits<int64_t>::max();
+	// У конца пути встречные — толпа, сходящаяся к одной цели, а не конфликт: не уступаем. Кроме прохода: там встречный к
+	// другой цели (и идущий впереди, который ему уступает) — конфликт и у конца пути
+	const bool near_end = r_f.has_path && _remaining(r_f, p_pos) <= YIELD_MIN_REMAIN;
 	if (dir.length_squared() > 0.25f) {
 		for (const uint32_t j : nb) {
 			Vector3 d = start_pos[j] - p_pos;
@@ -441,19 +458,22 @@ void EnemyWorld::_yield_tick(uint32_t p_h, Follow &r_f, const Vector3 &p_pos, re
 			const real_t c = prev_heading[j].dot(dir);
 			if (c >= FOLLOW_COS) {
 				rank = MIN(rank, prev_rank[j]);
-				leader_yields = leader_yields || prev_yield[j] != 0;
+				leader_yields = leader_yields || (near_end ? prev_yield[j] == YIELD_PASSAGE : prev_yield[j] != YIELD_NONE);
 			} else if (c <= ONCOMING_COS) {
+				const bool passage = r_f.passage || (prev_marks[j] & MARK_PASSAGE) != 0;
+				if (near_end && !(passage && start_in[j].goal.distance_to(start_in[p_h].goal) > HOLD_SAME_GOAL)) {
+					continue;
+				}
 				oncoming = true;
 				oncoming_rank = MIN(oncoming_rank, prev_rank[j]);
 			}
 		}
 	}
 	out_rank[p_h] = rank;
-	// У конца пути встречные — толпа, сходящаяся к одной цели, а не конфликт в проходе: не уступаем
-	if (r_f.has_path && _remaining(r_f, p_pos) <= YIELD_MIN_REMAIN) {
+	if (near_end && !oncoming && !leader_yields && !(r_f.yielding && r_f.yield_passage)) {
 		r_f.yielding = false;
 		r_f.conflict_t = 0.0f;
-		out_yield[p_h] = 0;
+		out_yield[p_h] = YIELD_NONE;
 		return;
 	}
 	if (r_f.yielding) {
@@ -467,12 +487,13 @@ void EnemyWorld::_yield_tick(uint32_t p_h, Follow &r_f, const Vector3 &p_pos, re
 		r_f.conflict_t = (oncoming && oncoming_rank < rank) ? r_f.conflict_t + p_dt : 0.0f;
 		if (leader_yields || r_f.conflict_t >= CONFLICT_S) {
 			r_f.yielding = true;
+			r_f.yield_passage = near_end;
 			yield_total[p_h]++;
 			r_f.yield_t = 0.0f;
 			r_f.clear_t = 0.0f;
 		}
 	}
-	out_yield[p_h] = r_f.yielding ? 1 : 0;
+	out_yield[p_h] = r_f.yielding ? (r_f.yield_passage ? YIELD_PASSAGE : YIELD_PATH) : YIELD_NONE;
 }
 
 Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, real_t p_dt) {
@@ -481,8 +502,11 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 	if (r_f.state == AGENT_BLOCKED) {
 		r_f.blocked_t += p_dt;
 	}
-	if (_flat(p_in.goal - pos).length() <= p_in.stop_dist || r_f.state == AGENT_BLOCKED || !r_f.has_path) {
+	_settle(r_f, p_in);
+	if (_flat(p_in.goal - pos).length() <= p_in.stop_dist || r_f.state == AGENT_BLOCKED || !r_f.has_path || _gives_way(r_f, p_in)) {
 		out_heading[p_h] = Vector3();
+		r_f.passage = false;
+		r_f.passage_known = false;
 		if (r_f.state != AGENT_BLOCKED) {
 			r_f.state = AGENT_IDLE;
 		}
@@ -503,7 +527,14 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 	}
 	// Конец пути (цель вне сетки) — дальше не пройти: стоим, как и в очереди за стоящим соседом
 	const bool at_end = (uint32_t)r_f.corner == n - 1 && to_corner <= CORNER_REACH;
-	if (_hold_tick(r_f, p_in, dir, at_end, p_dt)) {
+	const real_t left = _remaining(r_f, pos);
+	const uint8_t press = _press_tick(r_f, pos, !nb.is_empty() && _in_passage(r_f, pos, dir), p_dt); // Один — мерить незачем
+	if (_hold_tick(r_f, p_in, dir, at_end, left, p_dt)) {
+		r_f.hold_t = r_f.state == AGENT_HOLD ? r_f.hold_t + p_dt : 0.0f;
+		if (r_f.hold_t >= PRESS_RETRY_S) { // Постояли — подпёртые снова пробуют пройти дальше
+			r_f.hold_t = 0.0f;
+			r_f.stuck_run = 0;
+		}
 		out_heading[p_h] = Vector3();
 		r_f.state = AGENT_HOLD;
 		_track_stuck(p_h, r_f, pos, 0.0f, p_dt);
@@ -517,10 +548,11 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 		return -dir * YIELD_SPEED + sep;
 	}
 	r_f.state = AGENT_MOVE;
+	out_press[p_h] = press;
 	real_t s = p_in.speed;
 	const bool reaches = !r_f.path.is_empty() && r_f.path[n - 1].distance_to(r_f.path_target) <= REACH_TOL;
 	if (reaches) {
-		s = p_in.speed * CLAMP((_remaining(r_f, pos) - p_in.stop_dist) / SLOW_DIST, 0.0f, 1.0f);
+		s = p_in.speed * CLAMP((left - p_in.stop_dist) / SLOW_DIST, 0.0f, 1.0f);
 	}
 	if (link >= 0) { // К началу связи — замедляясь: тело стоит у входа, а не проскакивает к краю
 		s = MIN(s, p_in.speed * CLAMP(to_corner / SLOW_DIST, LINK_SLOW_MIN, 1.0f));
@@ -561,12 +593,12 @@ Vector3 EnemyWorld::_keep_right(const Vector3 &p_pos, const Vector3 &p_dir) cons
 
 // Стояние (HOLD), два повода. У конца пути (p_at_end): стоим, пока конец (новый путь за ушедшей целью) не ушёл
 // дальше TARGET_MOVED — у недостижимой цели конец пути — ближайшая к ней точка сетки, цель ходит по недоступному
-// месту — передние стоят, пока эта точка рядом. В очереди (_queued): стоим, пока впереди стоят; свободно
-// HOLD_LEAVE_S подряд — идём. true — стоим в этом тике.
-bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_dt) const {
+// месту — передние стоят, пока эта точка рядом; оттеснили от места дальше HOLD_SHOVED — возвращаемся. В очереди
+// (_queued): стоим, пока впереди стоят; свободно HOLD_LEAVE_S подряд — идём. p_left — остаток пути. true — стоим в этом тике.
+bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_left, real_t p_dt) const {
 	const Vector3 &end = r_f.path[r_f.path.size() - 1];
 	const bool holding = r_f.state == AGENT_HOLD;
-	if (holding && r_f.hold_by_end && end.distance_to(r_f.hold_end) <= TARGET_MOVED) {
+	if (holding && r_f.hold_by_end && end.distance_to(r_f.hold_end) <= TARGET_MOVED && _flat(r_f.hold_end - p_in.pos).length() <= HOLD_SHOVED) {
 		r_f.hold_free_t = 0.0f;
 		return true;
 	}
@@ -580,7 +612,7 @@ bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir
 		return true;
 	}
 	r_f.hold_by_end = false;
-	const bool queued = _queued(r_f, p_in, p_dir);
+	const bool queued = _queued(r_f, p_in, p_dir, p_left);
 	if (!holding) {
 		if (queued) {
 			r_f.hold_free_t = 0.0f;
@@ -595,14 +627,16 @@ bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir
 // Очередь, два повода. У конца пути (≤ HOLD_QUEUE_REMAIN) прямо впереди (ближе HOLD_AHEAD_R, в секторе AHEAD_COS)
 // стоит пришедший сосед (_arrived), который ждёт ту же цель (цели ближе HOLD_SAME_GOAL) или цели не имеет (бьёт). У
 // связи (угол пути — её начало, до него ≤ HOLD_QUEUE_REMAIN): впереди стоит сосед, ждущий ту же связь (у входа —
-// AGENT_LINK, или уже в очереди к ней — HOLD).
-bool EnemyWorld::_queued(const Follow &p_f, const Input &p_in, const Vector3 &p_dir) const {
+// AGENT_LINK, или уже в очереди к ней — HOLD). У конца пути очередь не держит, пока место впереди пробуют (PRESS_TRIES):
+// подпёртого из прохода (press_t); в проходе — за стоящим в очереди на просторе (он пойдёт дальше: его подпирают).
+bool EnemyWorld::_queued(const Follow &p_f, const Input &p_in, const Vector3 &p_dir, real_t p_left) const {
 	if (p_dir.length_squared() < 0.25f) {
 		return false;
 	}
 	const int link = _corner_link(p_f);
 	const bool near_link = link >= 0 && _flat(p_f.path[p_f.corner] - p_in.pos).length() <= HOLD_QUEUE_REMAIN;
-	const bool near_end = _remaining(p_f, p_in.pos) <= HOLD_QUEUE_REMAIN;
+	const bool tries = p_f.stuck_run < PRESS_TRIES;
+	const bool near_end = p_left <= HOLD_QUEUE_REMAIN && !(tries && !p_f.passage && p_f.press_t > 0.0f);
 	if (!near_link && !near_end) {
 		return false;
 	}
@@ -616,6 +650,9 @@ bool EnemyWorld::_queued(const Follow &p_f, const Input &p_in, const Vector3 &p_
 			return true;
 		}
 		if (!near_end || !_arrived(j)) {
+			continue;
+		}
+		if (tries && p_f.passage && (prev_marks[j] & (MARK_QUEUE | MARK_PASSAGE)) == MARK_QUEUE) {
 			continue;
 		}
 		const Input &o = start_in[j];
@@ -637,6 +674,92 @@ bool EnemyWorld::_arrived(uint32_t p_j) const {
 	}
 	const Input &o = start_in[p_j];
 	return !o.has_goal || _flat(o.goal - o.pos).length() <= o.stop_dist;
+}
+
+// Пришёл к цели (у остановки): остаётся пришедшим, пока цель на месте и его не оттеснили дальше SETTLED_R.
+void EnemyWorld::_settle(Follow &r_f, const Input &p_in) const {
+	const real_t past = _flat(p_in.goal - p_in.pos).length() - p_in.stop_dist;
+	if (past <= SETTLED_EPS) {
+		r_f.settled = true;
+		r_f.settled_goal = p_in.goal;
+	} else if (past > SETTLED_R || p_in.goal.distance_to(r_f.settled_goal) > CORNER_REACH) {
+		r_f.settled = false;
+	}
+}
+
+// Пришедший стоит, где оттеснили, пока рядом (соседи — SEPARATION_R) идёт кто-то ещё не пришедший к другой цели.
+bool EnemyWorld::_gives_way(const Follow &p_f, const Input &p_in) const {
+	if (!p_f.settled) {
+		return false;
+	}
+	for (const uint32_t j : nb) {
+		if (prev_heading[j].length_squared() > 0.25f && !(prev_marks[j] & MARK_SETTLED) &&
+				start_in[j].goal.distance_to(p_in.goal) > HOLD_SAME_GOAL) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Проход: сетка поперёк пути уже PASSAGE_W. Меряется от агента в обе стороны шагами PASSAGE_STEP до края сетки (по высоте —
+// от точки прошлого шага); заново — через PASSAGE_RECHECK хода.
+bool EnemyWorld::_in_passage(Follow &r_f, const Vector3 &p_pos, const Vector3 &p_dir) const {
+	if (r_f.passage_known && _flat(p_pos - r_f.passage_at).length_squared() < PASSAGE_RECHECK * PASSAGE_RECHECK) {
+		return r_f.passage;
+	}
+	r_f.passage_known = true;
+	r_f.passage_at = p_pos;
+	r_f.passage = false;
+	if (column_index.is_empty() || p_dir.length_squared() < 0.25f) {
+		return false;
+	}
+	const Vector3 right(-p_dir.z, 0.0f, p_dir.x);
+	real_t width = 0.0f;
+	for (int side = -1; side <= 1; side += 2) {
+		Vector3 from = p_pos;
+		for (int i = 0; i < PASSAGE_STEPS; i++) {
+			const Vector3 to = from + right * (PASSAGE_STEP * side);
+			Vector3 at;
+			int poly = -1;
+			if (!column_index.snap(to, COLUMN_H, PASSAGE_STEP, at, poly)) {
+				break;
+			}
+			const real_t off = _flat(at - to).length();
+			width += PASSAGE_STEP - off;
+			if (width >= PASSAGE_W) {
+				return false;
+			}
+			if (off > MESH_EPS) {
+				break;
+			}
+			from = at;
+		}
+	}
+	r_f.passage = true;
+	return true;
+}
+
+// Сколько звеньев подпирает агент, если идёт: в проходе — PRESS_HOPS, иначе на звено меньше того, кто подпирает его сзади
+// (сосед прошлого расчёта ближе HOLD_AHEAD_R, агент — у него впереди). Счёт звеньев гасит кольцо из двоих, подпирающих друг
+// друга. Застрял PRESS_TRIES раз — места нет, не подпирает.
+uint8_t EnemyWorld::_press_tick(Follow &r_f, const Vector3 &p_pos, bool p_passage, real_t p_dt) const {
+	uint8_t behind = 0;
+	for (const uint32_t j : nb) {
+		if (prev_press[j] <= behind + 1) {
+			continue;
+		}
+		const Vector3 d = _flat(p_pos - start_pos[j]);
+		const real_t l = d.length();
+		if (l < 1e-4f || l >= HOLD_AHEAD_R || d.dot(prev_heading[j]) / l <= AHEAD_COS) {
+			continue;
+		}
+		behind = (uint8_t)(prev_press[j] - 1);
+	}
+	r_f.press_t = behind > 0 ? PRESS_KEEP_S : MAX(r_f.press_t - p_dt, (real_t)0.0f);
+	if (r_f.stuck_run >= PRESS_TRIES) {
+		return 0;
+	}
+	return p_passage ? PRESS_HOPS : behind;
 }
 
 // Стоящего толкает только идущий сосед ближе OVERLAP_R: пришедшие (стоят, бьют) друг друга не толкают — врозь их
