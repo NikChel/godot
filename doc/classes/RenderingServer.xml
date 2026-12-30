@@ -6309,6 +6309,9 @@
 		<constant name="RENDERING_INFO_PIPELINE_COMPILATIONS_SPECIALIZATION" value="10" enum="RenderingInfo">
 			Number of pipeline compilations that were triggered to optimize the current scene. These compilations are done in the background and should not cause any stutters whatsoever.
 		</constant>
+		<constant name="RENDERING_INFO_PIPELINE_COMPILATIONS_COMPLETED" value="11" enum="RenderingInfo">
+			Number of pipeline compilations from all of the above that are already finished. Compare with the sum of the other pipeline compilation counters to show the progress of a loading screen.
+		</constant>
 		<constant name="PIPELINE_SOURCE_CANVAS" value="0" enum="PipelineSource">
 			Pipeline compilation that was triggered by the 2D canvas renderer.
 		</constant>

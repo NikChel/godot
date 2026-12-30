@@ -37,11 +37,18 @@
 #include "core/templates/rb_map.h"
 #include "core/templates/rb_set.h"
 #include "core/templates/rid.h"
+#include "core/templates/safe_refcount.h"
 #include "core/templates/vector.h"
 #include "servers/rendering/rendering_device.h"
 #include "servers/rendering/rendering_server_enums.h"
 
 #define PRINT_PIPELINE_COMPILATION_KEYS 0
+
+// Pipelines built so far by every hash map. The rest of the requested ones (see `set_compilations()`) are still in the queue.
+// Atomic instead of sharing the requests' mutex: that one can be held by a thread that waits for the pipelines.
+struct PipelineCompilationsRD {
+	static inline SafeNumeric<uint32_t> completed;
+};
 
 template <typename Key, typename CreationClass, typename CreationFunction>
 class PipelineHashMapRD {
@@ -104,6 +111,7 @@ public:
 		compiled_queue_mutex.lock();
 		compiled_queue.push_back({ p_hash, p_pipeline });
 		compiled_queue_mutex.unlock();
+		PipelineCompilationsRD::completed.increment();
 	}
 
 	// Start compilation of a pipeline ahead of time in the background. Returns true if the compilation was started, false if it wasn't required. Source is only used for collecting statistics.
