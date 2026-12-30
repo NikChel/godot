@@ -697,8 +697,12 @@ bool ShaderRD::_load_from_cache(Version *p_version, int p_group) {
 	// Set before spawning the group task. If a cached shader fails to load, this will be set to `false`, allowing the recompiled shader to be resaved to the cache.
 	p_version->group_loaded_from_cache.write[p_group] = true;
 
-	WorkerThreadPool::GroupID group_task = WorkerThreadPool::get_singleton()->add_template_group_task(this, &ShaderRD::_load_variant_from_cache, compile_data, variant_count, -1, true, "LoadVariantFromCache");
-	p_version->group_compilation_tasks.write[p_group] = group_task;
+	// Load right here instead of queueing a group task: it's cheap, but the first use of the material waits for it, and in the queue
+	// it would stand behind all the pipelines requested so far, which can take seconds when the driver cache is empty.
+	for (uint32_t i = 0; i < variant_count; i++) {
+		_load_variant_from_cache(i, compile_data);
+	}
+	_compile_version_finish(p_version, p_group);
 
 	return true;
 }
@@ -760,6 +764,11 @@ void ShaderRD::_compile_version_end(Version *p_version, int p_group) {
 	WorkerThreadPool::get_singleton()->wait_for_group_task_completion(group_task);
 	p_version->group_compilation_tasks.write[p_group] = 0;
 
+	_compile_version_finish(p_version, p_group);
+}
+
+// All variants of the group are built or loaded: validate them and store them in the cache.
+void ShaderRD::_compile_version_finish(Version *p_version, int p_group) {
 	bool all_valid = true;
 
 	for (uint32_t i = 0; i < group_to_variant_map[p_group].size(); i++) {
