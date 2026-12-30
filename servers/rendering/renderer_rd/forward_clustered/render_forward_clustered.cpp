@@ -1943,7 +1943,8 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 
 		if (p_render_data->scene_data->calculate_motion_vectors) {
 			color_pass_flags |= COLOR_PASS_FLAG_MOTION_VECTORS;
-			scene_shader.enable_advanced_shader_group();
+			// Must cover multiview here: pipelines are requested before the check of the other advanced features below.
+			scene_shader.enable_advanced_shader_group(p_render_data->scene_data->view_count > 1);
 
 			// Indicate pipelines for motion vectors are required.
 			global_pipeline_data_required.use_motion_vectors = true;
@@ -2065,7 +2066,13 @@ void RenderForwardClustered::_render_scene(RenderDataRD *p_render_data, const Co
 		rb_data->ensure_normal_roughness_texture();
 	}
 
-	if (using_sss || using_separate_specular || scene_state.used_lightmap || scene_state.lightmaps_used > 0 || using_voxelgi || global_surface_data.sss_used) {
+	// Lightmaps have their own shader group: a scene with baked light must not build every advanced variant of every material.
+	// Lightmap variants with separate specular or motion vectors stay in the advanced group, enabled by what requires them.
+	if (scene_state.used_lightmap || scene_state.lightmaps_used > 0) {
+		scene_shader.enable_lightmap_shader_group(p_render_data->scene_data->view_count > 1);
+	}
+
+	if (using_sss || using_separate_specular || using_voxelgi || global_surface_data.sss_used) {
 		scene_shader.enable_advanced_shader_group(p_render_data->scene_data->view_count > 1);
 	}
 
@@ -5179,6 +5186,7 @@ void RenderForwardClustered::enable_features(BitField<FeatureBits> p_feature_bit
 
 	if (p_feature_bits.has_flag(FEATURE_ADVANCED_BIT)) {
 		scene_shader.enable_advanced_shader_group(p_feature_bits.has_flag(FEATURE_MULTIVIEW_BIT));
+		scene_shader.enable_lightmap_shader_group(p_feature_bits.has_flag(FEATURE_MULTIVIEW_BIT));
 	}
 
 	if (p_feature_bits.has_flag(FEATURE_VRS_BIT)) {

@@ -679,7 +679,10 @@ void SceneShaderForwardClustered::init(const String p_defines) {
 			ShaderGroup group = SHADER_GROUP_BASE;
 			bool advanced_group = (i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) || (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) || (i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS);
 			bool multiview_group = i & SHADER_COLOR_PASS_FLAG_MULTIVIEW;
-			if (advanced_group && multiview_group) {
+			const bool lightmap_only = (i & SHADER_COLOR_PASS_FLAG_LIGHTMAP) && !(i & SHADER_COLOR_PASS_FLAG_SEPARATE_SPECULAR) && !(i & SHADER_COLOR_PASS_FLAG_MOTION_VECTORS);
+			if (lightmap_only) {
+				group = multiview_group ? SHADER_GROUP_LIGHTMAP_MULTIVIEW : SHADER_GROUP_LIGHTMAP;
+			} else if (advanced_group && multiview_group) {
 				group = SHADER_GROUP_ADVANCED_MULTIVIEW;
 			} else if (advanced_group) {
 				group = SHADER_GROUP_ADVANCED;
@@ -1045,6 +1048,13 @@ void SceneShaderForwardClustered::enable_advanced_shader_group(bool p_needs_mult
 		shader.enable_group(SHADER_GROUP_ADVANCED_MULTIVIEW);
 	}
 	shader.enable_group(SHADER_GROUP_ADVANCED);
+}
+
+void SceneShaderForwardClustered::enable_lightmap_shader_group(bool p_needs_multiview) {
+	if (p_needs_multiview || RendererCompositorRD::get_singleton()->is_xr_enabled()) {
+		shader.enable_group(SHADER_GROUP_LIGHTMAP_MULTIVIEW);
+	}
+	shader.enable_group(SHADER_GROUP_LIGHTMAP);
 }
 
 bool SceneShaderForwardClustered::is_multiview_shader_group_enabled() const {
