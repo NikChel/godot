@@ -6,6 +6,8 @@
 #include "core/object/ref_counted.h"
 #include "core/templates/local_vector.h"
 
+#include <limits>
+
 // Мир врагов карты (spec docs/superpowers/specs/2026-10-21-enemy-world-design.md; поведение —
 // docs/superpowers/specs/2026-10-20-enemy-walker-c1-design.md §3, §5): агенты — ручки, состояние — плоские
 // массивы, координаты — корня карты (NavWorld), верх +Y. Этап 1 — толпа: соседи (NEIGHBORS_MAX ближайших в
@@ -21,7 +23,10 @@
 //  - проход (_in_passage) — место, где один стоящий закрывает дорогу. В проходе не встают в очередь за тем, кто стоит в
 //    очереди на просторе; идущий по проходу подпирает стоящих впереди (press), те идут дальше и подпирают следующих, пока
 //    проход не пуст. Места впереди нет (PRESS_TRIES застреваний) — стоят, снова пробуют через PRESS_RETRY_S;
-//  - в проходе уступают и у конца пути — встречному, который идёт к другой цели (_yield_tick).
+//  - в проходе уступают и у конца пути — встречному, который идёт к другой цели (_yield_tick);
+//  - узкое место (Gate: сетка поперёк уже GATE_W, двоим рядом не пройти) проходят по одному — повод очереди (_gate_taken):
+//    ближе GATE_R к его началу стоит тот, кого сосед в ту же сторону опережает меньше, чем на GATE_GAP. Двое, вошедшие плечом
+//    к плечу, заклинивали проём на полминуты. Начало находит сам агент на своём пути (_gate_tick), о дверях карты не знает.
 // Приоритет игроков (AGENTS §3.8, решение пользователя 2026-11-11): точки приоритета расчёта (set_priority_points —
 // ноги игроков в системе толпы, w — радиус касания точки) в тело агента не входят. Ближе касания + зазора (радиус
 // агента + радиус точки + gap) агент получает скорость уступки от точки min(gain · глубина, speed) (сумма — не длиннее
@@ -88,6 +93,13 @@ public:
 	static constexpr real_t PRESS_KEEP_S = 1.0f; // Подпёртый идёт дальше ещё столько: не «стоп-пошёл»
 	static constexpr int PRESS_TRIES = 2; // Столько застреваний подряд — места впереди нет, встаёт
 	static constexpr real_t PRESS_RETRY_S = 5.0f; // … и через столько пробует снова
+	// Узкое место: двое ходоков (радиус 0.32) рядом — от 1.28 м между стенами, сетка уже стен на два своих отступа (0.7)
+	static constexpr real_t GATE_W = 0.8f;
+	static constexpr real_t GATE_R = 1.5f; // Ближе к началу — по одному; настолько же вперёд по пути его ищут
+	static constexpr real_t GATE_GAP = 0.6f; // Опережает на столько — можно следом
+	static constexpr real_t GATE_STEP = 0.3f; // Шаг поиска — короче сетки проёма (толщина стены и два отступа)
+	static constexpr int GATE_REFINE = 3; // Уточнений начала пополам: до 4 см — очередь решают сантиметры
+	static constexpr real_t GATE_SAME_R = 1.0f; // Начала ближе — одно и то же узкое место
 	// Связи (план docs/superpowers/plans/2026-10-22-nav-links-b.md)
 	static constexpr real_t LINK_REACH = 0.4f; // Ближе к началу связи — стоит у входа (AGENT_LINK)
 	static constexpr real_t LINK_SLOW_MIN = 0.3f; // Доля скорости у самого входа (подход замедляется на SLOW_DIST)
@@ -110,6 +122,17 @@ private:
 		real_t stop_dist = 2.0f;
 		real_t speed = 3.0f;
 		bool has_goal = false;
+	};
+	struct Gate { // Узкое место на пути агента
+		enum Where : uint8_t {
+			NONE,
+			AHEAD, // Начало впереди
+			INSIDE,
+		};
+		Where where = NONE;
+		Vector3 mouth; // Начало
+		Vector3 dir; // Направление пути в нём
+		real_t left = 0.0f; // Впереди: сколько пути до начала
 	};
 	struct Follow { // Своё состояние агента — пишет только его расчёт
 		LocalVector<Vector3> path;
@@ -137,6 +160,11 @@ private:
 		bool passage = false; // В проходе (замер — в passage_at)
 		bool passage_known = false;
 		Vector3 passage_at;
+		real_t passage_w = PASSAGE_W; // Ширина сетки там же (не больше PASSAGE_W)
+		Gate gate;
+		real_t gate_end = 0.0f; // Остаток пути у начала узкого места
+		real_t gate_scan = std::numeric_limits<real_t>::max(); // Остаток пути, до которого узких мест нет
+		bool hold_gate = false; // Стоит, пропуская вперёд в узкое место
 		real_t press_t = 0.0f; // Подпёрт сзади: сколько ещё идёт дальше
 		int hint = -1; // Полигон прошлого ответа индекса
 	};
@@ -145,6 +173,7 @@ private:
 		MARK_SETTLED = 1, // Пришёл к своей цели
 		MARK_PASSAGE = 2, // В проходе
 		MARK_QUEUE = 4, // Стоит в очереди (HOLD не у конца пути): может пойти дальше
+		MARK_GATE = 8, // … пропуская вперёд в узкое место: за ним в очередь не встают
 	};
 	enum Yielding : uint8_t { // out_yield
 		YIELD_NONE,
@@ -182,6 +211,7 @@ private:
 	LocalVector<uint8_t> out_ghost; // Уступает или перекрыт с соседом после уступки
 	LocalVector<uint8_t> out_marks; // MARK_*
 	LocalVector<uint8_t> out_press; // Подпирает идущих впереди: сколько звеньев цепочки осталось (0 — нет)
+	LocalVector<Gate> out_gate; // Узкое место идущего или стоящего в очереди (пришедшему и бьющему — NONE)
 	// Снимок расчёта: позы на начало тика и намерения прошлого расчёта
 	LocalVector<Vector3> start_pos;
 	LocalVector<Vector3> prev_heading;
@@ -193,6 +223,7 @@ private:
 	LocalVector<uint8_t> prev_ghost;
 	LocalVector<uint8_t> prev_marks;
 	LocalVector<uint8_t> prev_press;
+	LocalVector<Gate> prev_gate;
 	PackedVector4Array prio_points; // Точки приоритета: xyz — ноги (локальные), w — радиус касания точки
 	PackedVector3Array prio_vels; // Их скорости (локальные; пусто — стоят): перенос EnemyBackoff
 	LocalVector<uint32_t> free_handles;
@@ -221,11 +252,15 @@ private:
 	Vector3 _follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, real_t p_dt);
 	Vector3 _separation(const Vector3 &p_pos) const;
 	Vector3 _keep_right(const Vector3 &p_pos, const Vector3 &p_dir) const;
-	bool _hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_left, real_t p_dt) const;
+	bool _hold_tick(uint32_t p_h, Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_left, real_t p_dt) const;
 	bool _queued(const Follow &p_f, const Input &p_in, const Vector3 &p_dir, real_t p_left) const;
 	void _settle(Follow &r_f, const Input &p_in) const;
 	bool _gives_way(const Follow &p_f, const Input &p_in) const;
 	bool _in_passage(Follow &r_f, const Vector3 &p_pos, const Vector3 &p_dir) const;
+	real_t _width(const Vector3 &p_at, const Vector3 &p_dir, real_t p_limit) const;
+	bool _path_point(const Follow &p_f, const Vector3 &p_pos, real_t p_ahead, Vector3 &r_at, Vector3 &r_dir) const;
+	void _gate_tick(Follow &r_f, const Vector3 &p_pos, const Vector3 &p_dir, real_t p_left) const;
+	bool _gate_taken(uint32_t p_h) const;
 	uint8_t _press_tick(Follow &r_f, const Vector3 &p_pos, bool p_passage, real_t p_dt) const;
 	bool _arrived(uint32_t p_j) const;
 	Vector3 _overlap(const Vector3 &p_pos) const;

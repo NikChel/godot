@@ -37,6 +37,8 @@ void EnemyWorld::_grow(uint32_t p_size) {
 	out_press.resize(p_size);
 	prev_marks.resize(p_size);
 	prev_press.resize(p_size);
+	out_gate.resize(p_size);
+	prev_gate.resize(p_size);
 	out_vel.resize(p_size);
 	out_heading.resize(p_size);
 	out_rank.resize(p_size);
@@ -117,6 +119,8 @@ int EnemyWorld::agent_add(const Vector3 &p_local_pos) {
 	out_press[h] = 0;
 	prev_marks[h] = 0;
 	prev_press[h] = 0;
+	out_gate[h] = Gate();
+	prev_gate[h] = Gate();
 	out_vel[h] = Vector3();
 	out_heading[h] = Vector3();
 	out_rank[h] = prio[h];
@@ -305,6 +309,7 @@ void EnemyWorld::_step() {
 		prev_ghost[h] = out_ghost[h];
 		prev_marks[h] = out_marks[h];
 		prev_press[h] = out_press[h];
+		prev_gate[h] = out_gate[h];
 	}
 	for (uint32_t h = 0; h < n; h++) {
 		if (alive[h]) {
@@ -319,6 +324,7 @@ void EnemyWorld::_step_agent(uint32_t p_h, uint64_t p_now, real_t p_dt) {
 	Follow &f = follow[p_h];
 	out_marks[p_h] = 0;
 	out_press[p_h] = 0;
+	out_gate[p_h] = Gate();
 	if (airborne[p_h]) { // На связи: ведёт тело (EnemyBodies); путь — после приземления
 		out_vel[p_h] = Vector3();
 		out_heading[p_h] = Vector3();
@@ -368,7 +374,7 @@ void EnemyWorld::_step_agent(uint32_t p_h, uint64_t p_now, real_t p_dt) {
 	out_wants[p_h] = _wants_path(f, in) ? 1 : 0;
 	out_link[p_h] = f.has_path ? _corner_link(f) : -1;
 	out_marks[p_h] = (uint8_t)((f.settled ? MARK_SETTLED : 0) | (f.passage ? MARK_PASSAGE : 0) |
-			(f.state == AGENT_HOLD && !f.hold_by_end ? MARK_QUEUE : 0));
+			(f.state == AGENT_HOLD && !f.hold_by_end ? MARK_QUEUE : 0) | (f.state == AGENT_HOLD && f.hold_gate ? MARK_GATE : 0));
 }
 
 void EnemyWorld::_adopt_path(uint32_t p_h, Follow &r_f) {
@@ -385,6 +391,10 @@ void EnemyWorld::_adopt_path(uint32_t p_h, Follow &r_f) {
 	}
 	r_f.path_target = path_new_target[p_h];
 	r_f.corner = 1;
+	r_f.gate_scan = std::numeric_limits<real_t>::max();
+	if (r_f.gate.where == Gate::AHEAD) { // Внутри — то же узкое место и на новом пути
+		r_f.gate = Gate();
+	}
 	r_f.since_path = 0.0f;
 	r_f.blocked_t = 0.0f;
 	if (r_f.path.size() < 2) {
@@ -507,6 +517,7 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 		out_heading[p_h] = Vector3();
 		r_f.passage = false;
 		r_f.passage_known = false;
+		r_f.gate = Gate();
 		if (r_f.state != AGENT_BLOCKED) {
 			r_f.state = AGENT_IDLE;
 		}
@@ -529,7 +540,11 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 	const bool at_end = (uint32_t)r_f.corner == n - 1 && to_corner <= CORNER_REACH;
 	const real_t left = _remaining(r_f, pos);
 	const uint8_t press = _press_tick(r_f, pos, !nb.is_empty() && _in_passage(r_f, pos, dir), p_dt); // Один — мерить незачем
-	if (_hold_tick(r_f, p_in, dir, at_end, left, p_dt)) {
+	if (!nb.is_empty()) {
+		_gate_tick(r_f, pos, dir, left);
+		out_gate[p_h] = r_f.gate;
+	}
+	if (_hold_tick(p_h, r_f, p_in, dir, at_end, left, p_dt)) {
 		r_f.hold_t = r_f.state == AGENT_HOLD ? r_f.hold_t + p_dt : 0.0f;
 		if (r_f.hold_t >= PRESS_RETRY_S) { // Постояли — подпёртые снова пробуют пройти дальше
 			r_f.hold_t = 0.0f;
@@ -538,7 +553,8 @@ Vector3 EnemyWorld::_follow_tick(uint32_t p_h, Follow &r_f, const Input &p_in, r
 		out_heading[p_h] = Vector3();
 		r_f.state = AGENT_HOLD;
 		_track_stuck(p_h, r_f, pos, 0.0f, p_dt);
-		return _overlap(pos) + _ghost_apart(p_h, pos);
+		// Пропуская вперёд, расступаются перед идущим; в прочих очередях стоящие друг друга не толкают
+		return (r_f.hold_gate ? _separation(pos) : _overlap(pos)) + _ghost_apart(p_h, pos);
 	}
 	out_heading[p_h] = dir;
 	const Vector3 sep = _separation(pos);
@@ -591,13 +607,15 @@ Vector3 EnemyWorld::_keep_right(const Vector3 &p_pos, const Vector3 &p_dir) cons
 	return out;
 }
 
-// Стояние (HOLD), два повода. У конца пути (p_at_end): стоим, пока конец (новый путь за ушедшей целью) не ушёл
+// Стояние (HOLD), три повода. У конца пути (p_at_end): стоим, пока конец (новый путь за ушедшей целью) не ушёл
 // дальше TARGET_MOVED — у недостижимой цели конец пути — ближайшая к ней точка сетки, цель ходит по недоступному
 // месту — передние стоят, пока эта точка рядом; оттеснили от места дальше HOLD_SHOVED — возвращаемся. В очереди
-// (_queued): стоим, пока впереди стоят; свободно HOLD_LEAVE_S подряд — идём. p_left — остаток пути. true — стоим в этом тике.
-bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_left, real_t p_dt) const {
+// (_queued): стоим, пока впереди стоят; свободно HOLD_LEAVE_S подряд — идём. Перед узким местом (_gate_taken): стоим, пока
+// опережающий не ушёл вперёд, и идём сразу. p_left — остаток пути. true — стоим в этом тике.
+bool EnemyWorld::_hold_tick(uint32_t p_h, Follow &r_f, const Input &p_in, const Vector3 &p_dir, bool p_at_end, real_t p_left, real_t p_dt) const {
 	const Vector3 &end = r_f.path[r_f.path.size() - 1];
 	const bool holding = r_f.state == AGENT_HOLD;
+	r_f.hold_gate = false;
 	if (holding && r_f.hold_by_end && end.distance_to(r_f.hold_end) <= TARGET_MOVED && _flat(r_f.hold_end - p_in.pos).length() <= HOLD_SHOVED) {
 		r_f.hold_free_t = 0.0f;
 		return true;
@@ -612,6 +630,11 @@ bool EnemyWorld::_hold_tick(Follow &r_f, const Input &p_in, const Vector3 &p_dir
 		return true;
 	}
 	r_f.hold_by_end = false;
+	if (_gate_taken(p_h)) {
+		r_f.hold_gate = true;
+		r_f.hold_free_t = HOLD_LEAVE_S;
+		return true;
+	}
 	const bool queued = _queued(r_f, p_in, p_dir, p_left);
 	if (!holding) {
 		if (queued) {
@@ -649,7 +672,7 @@ bool EnemyWorld::_queued(const Follow &p_f, const Input &p_in, const Vector3 &p_
 		if (near_link && prev_link[j] == link && (prev_state[j] == AGENT_LINK || prev_state[j] == AGENT_HOLD)) {
 			return true;
 		}
-		if (!near_end || !_arrived(j)) {
+		if (!near_end || !_arrived(j) || (prev_marks[j] & MARK_GATE)) {
 			continue;
 		}
 		if (tries && p_f.passage && (prev_marks[j] & (MARK_QUEUE | MARK_PASSAGE)) == MARK_QUEUE) {
@@ -709,14 +732,20 @@ bool EnemyWorld::_in_passage(Follow &r_f, const Vector3 &p_pos, const Vector3 &p
 	}
 	r_f.passage_known = true;
 	r_f.passage_at = p_pos;
-	r_f.passage = false;
+	r_f.passage_w = _width(p_pos, p_dir, PASSAGE_W);
+	r_f.passage = r_f.passage_w < PASSAGE_W;
+	return r_f.passage;
+}
+
+// Ширина сетки поперёк p_dir через точку p_at; p_limit и шире — дальше не мерит. Без сетки или направления — p_limit.
+real_t EnemyWorld::_width(const Vector3 &p_at, const Vector3 &p_dir, real_t p_limit) const {
 	if (column_index.is_empty() || p_dir.length_squared() < 0.25f) {
-		return false;
+		return p_limit;
 	}
 	const Vector3 right(-p_dir.z, 0.0f, p_dir.x);
 	real_t width = 0.0f;
 	for (int side = -1; side <= 1; side += 2) {
-		Vector3 from = p_pos;
+		Vector3 from = p_at;
 		for (int i = 0; i < PASSAGE_STEPS; i++) {
 			const Vector3 to = from + right * (PASSAGE_STEP * side);
 			Vector3 at;
@@ -726,8 +755,8 @@ bool EnemyWorld::_in_passage(Follow &r_f, const Vector3 &p_pos, const Vector3 &p
 			}
 			const real_t off = _flat(at - to).length();
 			width += PASSAGE_STEP - off;
-			if (width >= PASSAGE_W) {
-				return false;
+			if (width >= p_limit) {
+				return p_limit;
 			}
 			if (off > MESH_EPS) {
 				break;
@@ -735,8 +764,111 @@ bool EnemyWorld::_in_passage(Follow &r_f, const Vector3 &p_pos, const Vector3 &p
 			from = at;
 		}
 	}
-	r_f.passage = true;
-	return true;
+	return width;
+}
+
+// Точка пути в p_ahead от агента и направление пути в ней; за началом связи и за концом пути — false.
+bool EnemyWorld::_path_point(const Follow &p_f, const Vector3 &p_pos, real_t p_ahead, Vector3 &r_at, Vector3 &r_dir) const {
+	Vector3 from = p_pos;
+	for (uint32_t i = (uint32_t)p_f.corner; i < p_f.path.size(); i++) {
+		const Vector3 &to = p_f.path[i];
+		const Vector3 seg = _flat(to - from);
+		const real_t l = seg.length();
+		if (l > 1e-4f && p_ahead <= l) {
+			r_at = from.lerp(to, p_ahead / l);
+			r_dir = seg / l;
+			return true;
+		}
+		if (p_f.links[i] >= 0) {
+			return false;
+		}
+		p_ahead -= l;
+		from = to;
+	}
+	return false;
+}
+
+// Узкое место агента: впереди (до GATE_R по пути) — начало, найденное шагами GATE_STEP; каждый кусок пути меряется один раз.
+// Внутри — пока сетка вокруг узкая. Зовётся после _in_passage (ширина у агента — его).
+void EnemyWorld::_gate_tick(Follow &r_f, const Vector3 &p_pos, const Vector3 &p_dir, real_t p_left) const {
+	Gate &g = r_f.gate;
+	const bool narrow = r_f.passage_w < GATE_W;
+	if (g.where == Gate::INSIDE && (!narrow || g.dir.dot(p_dir) <= 0.0f)) { // Прошёл или повернул назад
+		g = Gate();
+	}
+	if (g.where == Gate::NONE && narrow) { // Уже внутри, начало не видел
+		g.where = Gate::INSIDE;
+		g.mouth = p_pos;
+		g.dir = p_dir;
+	}
+	if (g.where == Gate::NONE) {
+		r_f.gate_scan = MIN(r_f.gate_scan, p_left);
+		while (g.where == Gate::NONE && p_left - r_f.gate_scan < GATE_R) {
+			real_t wide = r_f.gate_scan; // Остаток пути: у широкого — больше
+			real_t tight = wide - GATE_STEP;
+			Vector3 at;
+			Vector3 dir;
+			if (!_path_point(r_f, p_pos, p_left - tight, at, dir)) {
+				return;
+			}
+			if (_width(at, dir, GATE_W) >= GATE_W) {
+				r_f.gate_scan = tight;
+				continue;
+			}
+			g.where = Gate::AHEAD;
+			g.mouth = at;
+			g.dir = dir;
+			for (int i = 0; i < GATE_REFINE; i++) {
+				const real_t mid = (wide + tight) * 0.5f;
+				if (_path_point(r_f, p_pos, p_left - mid, at, dir) && _width(at, dir, GATE_W) < GATE_W) {
+					tight = mid;
+					g.mouth = at;
+					g.dir = dir;
+				} else {
+					wide = mid;
+				}
+			}
+			r_f.gate_end = tight;
+		}
+	}
+	if (g.where == Gate::AHEAD) {
+		g.left = p_left - r_f.gate_end;
+		if (g.left <= 0.0f) {
+			g.where = Gate::INSIDE;
+			r_f.passage_known = false; // Ширина у агента — ещё от подхода
+		}
+	}
+}
+
+// Узкое место занято: сосед идёт в ту же сторону через него же и опережает меньше, чем на GATE_GAP. Обе стороны — по прошлому
+// расчёту: опережает один из двоих, оба разом не ждут. Впереди — по пути до начала, внутри — вдоль прохода.
+bool EnemyWorld::_gate_taken(uint32_t p_h) const {
+	const Gate &g = prev_gate[p_h];
+	if (g.where == Gate::NONE) {
+		return false;
+	}
+	for (const uint32_t j : nb) {
+		const Gate &o = prev_gate[j];
+		if (o.where == Gate::NONE || o.dir.dot(g.dir) <= 0.0f || (g.where == Gate::INSIDE && o.where == Gate::AHEAD)) {
+			continue;
+		}
+		real_t gap = 0.0f;
+		if (g.where == Gate::INSIDE) {
+			if (Math::abs(start_pos[j].y - start_pos[p_h].y) > NEAR_H) {
+				continue;
+			}
+			gap = _flat(start_pos[j] - start_pos[p_h]).dot((g.dir + o.dir).normalized());
+		} else {
+			if (o.mouth.distance_to(g.mouth) > GATE_SAME_R) {
+				continue;
+			}
+			gap = o.where == Gate::AHEAD ? g.left - o.left : g.left + MAX(_flat(start_pos[j] - o.mouth).dot(o.dir), (real_t)0.0f);
+		}
+		if (gap < GATE_GAP && (gap > 0.0f || (gap == 0.0f && j < p_h))) {
+			return true;
+		}
+	}
+	return false;
 }
 
 // Сколько звеньев подпирает агент, если идёт: в проходе — PRESS_HOPS, иначе на звено меньше того, кто подпирает его сзади
